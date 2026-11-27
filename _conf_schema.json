@@ -17,6 +17,36 @@
     "hint": "开启后，主模型可以在对话中自行调用多引擎反向搜图，用户无需发送触发关键词；关闭则只能用关键词触发",
     "default": true
   },
+  "web_admin": {
+    "description": "图形管理界面（WebUI）",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "启用 WebUI",
+        "type": "bool",
+        "hint": "开启后插件内嵌一个参数表单页，可在浏览器里改配置（保存后需重载插件生效）",
+        "default": false
+      },
+      "host": {
+        "description": "WebUI 监听地址",
+        "type": "string",
+        "hint": "默认 0.0.0.0；配合 Tailscale 转发使用",
+        "default": "0.0.0.0"
+      },
+      "port": {
+        "description": "WebUI 监听端口",
+        "type": "int",
+        "hint": "默认 4102",
+        "default": 4102
+      },
+      "password": {
+        "description": "WebUI 登录密码",
+        "type": "string",
+        "hint": "未设置密码时 WebUI 拒绝启动",
+        "default": ""
+      }
+    }
+  },
   "timeout_settings": {
     "description": "超时配置",
     "type": "object",

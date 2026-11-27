@@ -186,6 +186,7 @@ class ImgRevSearcherPlugin(Star):
             无
         """
         super().__init__(context)
+        self.config = config
         self.client = httpx.AsyncClient()
         self.user_states = {}
         self.cleanup_task = asyncio.create_task(self.cleanup_loop())
@@ -222,6 +223,16 @@ class ImgRevSearcherPlugin(Star):
             "waiting_both": self._handle_waiting_both,
             "waiting_image": self._handle_waiting_image,
         }
+        self.webui = None
+        web_admin_cfg = config.get("web_admin", {}) or {}
+        if web_admin_cfg.get("enabled"):
+            asyncio.create_task(self._start_webui(web_admin_cfg))
+
+    async def _start_webui(self, web_admin_cfg: dict):
+        """异步启动图形管理界面（失败不影响插件本体）。"""
+        from .webui import start_webui
+
+        self.webui = await start_webui(self, web_admin_cfg)
 
     async def cleanup_loop(self):
         """
@@ -247,6 +258,8 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
+        if getattr(self, "webui", None) is not None:
+            await self.webui.stop()
         await self.client.aclose()
         if hasattr(self, 'cleanup_task'):
             self.cleanup_task.cancel()
