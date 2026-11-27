@@ -153,7 +153,7 @@ def get_message_text(message) -> str:
     return ''
 
 
-@register("astrbot_plugin_img_rev_searcher", "drdon1234", "以图搜图，找出处", "3.4")
+@register("astrbot_plugin_img_rev_searcher", "drdon1234", "以图搜图，找出处", "3.5")
 class ImgRevSearcherPlugin(Star):
     """
     以图搜图插件主类
@@ -202,6 +202,7 @@ class ImgRevSearcherPlugin(Star):
         else:
             self.trigger_keywords = ["以图搜图"]
         self.auto_send_text_results = config.get("auto_send_text_results", False)
+        self.enable_llm_tool = config.get("enable_llm_tool", True)
         engine_keywords_config = keyword_config.get("engine_keywords", {})
         self.engine_keywords = {}
         for engine in ALL_ENGINES:
@@ -485,6 +486,61 @@ class ImgRevSearcherPlugin(Star):
                 "timestamp": time.time(),
                 "result_text": result_text
             }
+
+    @filter.llm_tool(name="multi_engine_image_search")
+    async def multi_engine_image_search(self, event: AstrMessageEvent, engine: str = ""):
+        """
+        对用户发送的图片进行反向搜索（以图搜图），查找图片的出处、原图与来源页面。
+        当用户想找某张图的出处、原图、来源，或问一张图出自哪部作品/作者是谁时，调用此工具。
+        图片取自用户当前这条消息（或其所引用的消息）里附带的图片，不需要用户提供图片链接。
+
+        Args:
+            engine(string): 可选，只用指定的一个搜索引擎：saucenao（二次元插画/Pixiv出处）、animetrace（动画截图认番）、baidu（百度识图）、bing（必应识图）、tineye（查找相同图片）、ehentai（E站搜图）、google（Google Lens）、copyseeker。留空则自动组合使用 saucenao、animetrace、baidu 三个引擎。
+        """
+        if not getattr(self, "enable_llm_tool", True):
+            return "图片反搜的 LLM 工具已被管理员在插件配置中关闭，请改用发送关键词（如「搜图」）的方式触发搜图。"
+        if not self.available_engines:
+            return "当前没有启用任何搜索引擎，无法搜图，请联系管理员在插件配置中启用至少一个引擎。"
+        img_url = get_img_urls(event.message_obj)
+        if not img_url:
+            return "当前这条消息里没有找到图片。请先让用户把要搜的图片发出来（或者引用一张带图片的消息），再调用本工具。"
+        img_buffer = await self._download_img(img_url)
+        if img_buffer is None:
+            return "图片下载失败，无法进行搜索。请让用户重新发送这张图片。"
+        file_bytes = img_buffer.getvalue()
+
+        engine = (engine or "").strip().lower()
+        if engine:
+            if engine not in ALL_ENGINES:
+                return f"没有名为「{engine}」的搜索引擎。可用引擎：{', '.join(ALL_ENGINES)}。"
+            if engine not in self.available_engines:
+                return f"引擎「{engine}」未在插件配置中启用。当前已启用：{', '.join(self.available_engines)}。"
+            engines = [engine]
+        else:
+            preferred = ["saucenao", "animetrace", "baidu"]
+            engines = [name for name in preferred if name in self.available_engines]
+            if not engines:
+                engines = [name for name in self.available_engines if name != "google"][:2]
+            if not engines:
+                engines = self.available_engines[:1]
+
+        async def run_one(name: str):
+            try:
+                return name, await self.search_model.search(api=name, file=file_bytes)
+            except Exception:
+                return name, None
+
+        results = await asyncio.gather(*[run_one(name) for name in engines])
+        parts = []
+        for name, text in results:
+            if text:
+                parts.append(f"【{name} 搜索结果】\n{text}")
+            else:
+                parts.append(f"【{name} 搜索结果】未找到相关结果")
+        combined = "\n\n".join(parts)
+        if len(combined) > 4500:
+            combined = combined[:4500] + "\n……（结果过长，已截断）"
+        return combined
 
     async def _send_engine_prompt(self, event: AstrMessageEvent, state: dict):
         """

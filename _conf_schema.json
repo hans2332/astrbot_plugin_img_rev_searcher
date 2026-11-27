@@ -11,6 +11,12 @@
     "hint": "搜索完成后是否自动发送文本格式搜索结果，无需用户确认",
     "default": false
   },
+  "enable_llm_tool": {
+    "description": "启用 LLM 工具（自然语言搜图）",
+    "type": "bool",
+    "hint": "开启后，主模型可以在对话中自行调用多引擎反向搜图，用户无需发送触发关键词；关闭则只能用关键词触发",
+    "default": true
+  },
   "timeout_settings": {
     "description": "超时配置",
     "type": "object",
