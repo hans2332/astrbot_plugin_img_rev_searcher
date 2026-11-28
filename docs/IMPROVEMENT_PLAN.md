@@ -16,7 +16,7 @@
 
 ## 阶段 0：基础设施（先做，后续阶段依赖）
 
-- [ ] **0.1 新建 `constants.py`，统一引擎元数据**
+- [x] **0.1 新建 `constants.py`，统一引擎元数据**
   - 新文件 `constants.py`（与 main.py 同级），定义：
     ```python
     ENGINES = {
@@ -36,12 +36,12 @@
   - `webui.py` 删除本地 `ENGINES` 列表，改为 `from .constants import ALL_ENGINES, ENGINES`（注意 webui.py 中原名 `ENGINES` 是列表，替换时同步改引用）。
   - **验收**：`grep -n '"animetrace", "baidu"' main.py webui.py` 无结果。
 
-- [ ] **0.2 修正 `requirements.txt`**
+- [x] **0.2 修正 `requirements.txt`**
   - 增加 `aiohttp>=3.8.0`（webui.py 使用）。
-  - 删除 `selenium>=4.0.0`（`google_cookie_getter.py` 只是占位，不使用 selenium）；同时在 `_conf_schema.json` 的 `auto_google_cookie.enabled` 的 hint 中注明"当前版本自动获取功能不可用，请手动填写 Cookie"。
-  - **验收**：`grep -rn selenium --include=*.py .` 无 import 语句。
+  - 删除 `selenium>=4.0.0`（保留 `cookie_manager.py` 按需导入，未安装 selenium 时自动回退到手动 Cookie）；同时将 `_conf_schema.json` 的 `auto_google_cookie.enabled` 默认值改为 `false`，在 hint 中说明需额外安装 selenium 才可用。
+  - **验收**：`requirements.txt` 包含 `aiohttp>=3.8.0` 且不含 `selenium`；`model.py` 导入 `cookie_manager` 位于 `try/except` 内，无 selenium 时回退到手动 Cookie。
 
-- [ ] **0.3 新增 `.gitignore`**
+- [x] **0.3 新增 `.gitignore`**
   - 内容至少包含：`__pycache__/`、`*.pyc`、`.venv/`、`.idea/`、`.vscode/`、`*.json.tmp`、`.DS_Store`。
 
 - [ ] **0.4 统一版本号**

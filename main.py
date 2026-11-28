@@ -12,21 +12,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Image as AstrImage, Nodes, Node, Plain
 from astrbot.api.star import Context, Star, register
 from .ImgRevSearcher.model import BaseSearchModel
-
-ALL_ENGINES = [
-    "animetrace", "baidu", "bing", "copyseeker", "ehentai", "google", "saucenao", "tineye"
-]
-
-ENGINE_INFO = {
-    "animetrace": {"url": "https://www.animetrace.com/", "anime": True},
-    "baidu": {"url": "https://graph.baidu.com/", "anime": False},
-    "bing": {"url": "https://www.bing.com/images/search", "anime": False},
-    "copyseeker": {"url": "https://copyseeker.net/", "anime": False},
-    "ehentai": {"url": "https://e-hentai.org/", "anime": True},
-    "google": {"url": "https://lens.google.com/", "anime": False},
-    "saucenao": {"url": "https://saucenao.com/", "anime": True},
-    "tineye": {"url": "https://tineye.com/search/", "anime": False}
-}
+from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
 
 COLOR_THEME = {
     "bg": (255, 255, 255),
@@ -196,12 +182,12 @@ class ImgRevSearcherPlugin(Star):
         self.search_params_timeout = timeout_settings.get("search_params_timeout", 30)
         self.text_confirm_timeout = timeout_settings.get("text_confirm_timeout", 30)
         keyword_config = config.get("keyword", {})
-        trigger_keywords = keyword_config.get("trigger_keywords", ["以图搜图"])
+        trigger_keywords = keyword_config.get("trigger_keywords", DEFAULT_TRIGGER_KEYWORDS)
         # 确保触发关键词是列表格式，如果为空或无效则使用默认值
         if isinstance(trigger_keywords, list) and trigger_keywords:
             self.trigger_keywords = [kw.strip() for kw in trigger_keywords if kw and kw.strip()]
         else:
-            self.trigger_keywords = ["以图搜图"]
+            self.trigger_keywords = list(DEFAULT_TRIGGER_KEYWORDS)
         self.auto_send_text_results = config.get("auto_send_text_results", False)
         self.enable_llm_tool = config.get("enable_llm_tool", True)
         engine_keywords_config = keyword_config.get("engine_keywords", {})
@@ -383,7 +369,7 @@ class ImgRevSearcherPlugin(Star):
             draw.rectangle([table_x, table_y, table_x + sum(col_widths), table_y + header_height], fill=COLOR_THEME["table_header"])
             y = table_y + header_height
             for idx, engine in enumerate(self.available_engines):
-                if engine not in ENGINE_INFO:
+                if engine not in ENGINES:
                     continue
                 row_bg = COLOR_THEME["cell_bg_even"] if idx % 2 == 0 else COLOR_THEME["cell_bg_odd"]
                 draw.rectangle([table_x, y, table_x + sum(col_widths), y + cell_height], fill=row_bg)
@@ -397,9 +383,9 @@ class ImgRevSearcherPlugin(Star):
                 x += col_widths[i]
             y = table_y + header_height
             for idx, engine in enumerate(self.available_engines):
-                if engine not in ENGINE_INFO:
+                if engine not in ENGINES:
                     continue
-                info = ENGINE_INFO[engine]
+                info = ENGINES[engine]
                 x = table_x
                 draw.text((x + 15, y + (cell_height - 16) // 2), engine, font=body_font, fill=COLOR_THEME["text"])
                 x += col_widths[0]
