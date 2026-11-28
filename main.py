@@ -6,13 +6,15 @@ import tempfile
 import time
 from typing import List
 from pathlib import Path
+from urllib.parse import urlparse
 import httpx
 from PIL import Image, ImageDraw, ImageFont
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import Image as AstrImage, Nodes, Node, Plain
 from astrbot.api.star import Context, Star, register
 from .ImgRevSearcher.model import BaseSearchModel
-from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
+from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES, EXTENSIONLESS_IMAGE_HOSTS
 
 COLOR_THEME = {
     "bg": (255, 255, 255),
@@ -32,7 +34,7 @@ COLOR_THEME = {
 
 def is_image_url(text: str) -> bool:
     """
-    判断文本是否为图片URL（http开头，常见图片扩展名结尾）
+    判断文本是否为 HTTP(S) 图片 URL，允许指定图床的无扩展名链接
 
     参数:
         text (str): 待检测文本
@@ -43,7 +45,15 @@ def is_image_url(text: str) -> bool:
     异常:
         无
     """
-    return bool(re.match(r"^https://.*\.(jpg|jpeg|png|gif|webp|bmp)$", text, re.IGNORECASE))
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")):
+        return True
+    return parsed.hostname in EXTENSIONLESS_IMAGE_HOSTS and not os.path.splitext(parsed.path)[1]
 
 def split_text_by_length(text: str, max_length: int = 4000) -> List[str]:
     """
@@ -139,6 +149,22 @@ def get_message_text(message) -> str:
     return ''
 
 
+def _format_engine_name(engine: str) -> str:
+    """
+    格式化文本提示中使用的引擎名称
+
+    参数:
+        engine: 引擎 ID
+
+    返回:
+        str: 名称（ID）格式的显示文本
+
+    异常:
+        KeyError: 引擎 ID 不存在
+    """
+    return f"{ENGINES[engine]['label']}（{engine}）"
+
+
 @register("astrbot_plugin_img_rev_searcher", "drdon1234", "以图搜图，找出处", "3.5")
 class ImgRevSearcherPlugin(Star):
     """
@@ -157,7 +183,7 @@ class ImgRevSearcherPlugin(Star):
 
         变量:
             client: HTTP异步客户端
-            user_states: 用户状态字典
+            user_states: 按会话与用户隔离的状态字典
             cleanup_task: 用户超时定时清理协程
             available_engines: 实际启用的引擎列表
             search_params_timeout: 等待搜索参数的超时时间（秒）
@@ -220,6 +246,21 @@ class ImgRevSearcherPlugin(Star):
 
         self.webui = await start_webui(self, web_admin_cfg)
 
+    def _state_key(self, event: AstrMessageEvent) -> str:
+        """
+        生成会话与用户组成的状态键
+
+        参数:
+            event: 消息事件
+
+        返回:
+            str: 当前会话中发件人的状态键
+
+        异常:
+            无
+        """
+        return f"{event.unified_msg_origin}:{event.get_sender_id()}"
+
     async def cleanup_loop(self):
         """
         定时清理超时无响应的用户状态数据
@@ -231,11 +272,11 @@ class ImgRevSearcherPlugin(Star):
             await asyncio.sleep(600)
             now = time.time()
             to_delete = [
-                user_id for user_id, state in list(self.user_states.items())
+                state_key for state_key, state in list(self.user_states.items())
                 if now - state['timestamp'] > self.search_params_timeout
             ]
-            for user_id in to_delete:
-                del self.user_states[user_id]
+            for state_key in to_delete:
+                del self.user_states[state_key]
 
     async def terminate(self):
         """
@@ -479,8 +520,8 @@ class ImgRevSearcherPlugin(Star):
                     yield event.plain_result(f"发送搜索结果失败: {str(e)}")
         else:
             yield event.plain_result(f"需要文本格式的结果吗？回复\"是\"以获取，{self.text_confirm_timeout}秒内有效")
-            user_id = event.get_sender_id()
-            self.user_states[user_id] = {
+            state_key = self._state_key(event)
+            self.user_states[state_key] = {
                 "step": "waiting_text_confirm",
                 "timestamp": time.time(),
                 "result_text": result_text
@@ -511,9 +552,11 @@ class ImgRevSearcherPlugin(Star):
         engine = (engine or "").strip().lower()
         if engine:
             if engine not in ALL_ENGINES:
-                return f"没有名为「{engine}」的搜索引擎。可用引擎：{', '.join(ALL_ENGINES)}。"
+                supported = ", ".join(map(_format_engine_name, ALL_ENGINES))
+                return f"没有名为「{engine}」的搜索引擎。可用引擎：{supported}。"
             if engine not in self.available_engines:
-                return f"引擎「{engine}」未在插件配置中启用。当前已启用：{', '.join(self.available_engines)}。"
+                enabled = ", ".join(map(_format_engine_name, self.available_engines))
+                return f"引擎「{_format_engine_name(engine)}」未在插件配置中启用。当前已启用：{enabled}。"
             engines = [engine]
         else:
             preferred = ["saucenao", "animetrace", "baidu"]
@@ -532,10 +575,11 @@ class ImgRevSearcherPlugin(Star):
         results = await asyncio.gather(*[run_one(name) for name in engines])
         parts = []
         for name, text in results:
+            heading = f"【{_format_engine_name(name)} 搜索结果】"
             if text:
-                parts.append(f"【{name} 搜索结果】\n{text}")
+                parts.append(f"{heading}\n{text}")
             else:
-                parts.append(f"【{name} 搜索结果】未找到相关结果")
+                parts.append(f"{heading}未找到相关结果")
         combined = "\n\n".join(parts)
         if len(combined) > 4500:
             combined = combined[:4500] + "\n……（结果过长，已截断）"
@@ -558,24 +602,33 @@ class ImgRevSearcherPlugin(Star):
         if not self.available_engines:
             yield event.plain_result("当前没有可用的搜索引擎，请联系管理员在配置中启用至少一个引擎")
             return
-        example_engine = self.available_engines[0]
+        example_engine = _format_engine_name(self.available_engines[0])
         if not state.get('engine'):
             async for result in self._send_engine_intro(event):
                 yield result
         if state.get('preloaded_img'):
-            yield event.plain_result(f"图片已接收，请选择引擎（回复引擎名或关键词，如 {example_engine} 或 a），{self.search_params_timeout}秒内有效")
+            yield event.plain_result(
+                f"图片已接收，请回复引擎 ID（如 {example_engine} 括号内的 ID）或关键词（如 a），"
+                f"{self.search_params_timeout}秒内有效"
+            )
         elif state.get('engine'):
-            yield event.plain_result(f"已选择引擎: {state['engine']}，请发送图片或图片URL，{self.search_params_timeout}秒内有效")
+            yield event.plain_result(
+                f"已选择引擎: {_format_engine_name(state['engine'])}，"
+                f"请发送图片或图片URL，{self.search_params_timeout}秒内有效"
+            )
         else:
-            yield event.plain_result(f"请选择引擎（回复引擎名或关键词，如 {example_engine} 或 a）并发送图片，{self.search_params_timeout}秒内有效")
+            yield event.plain_result(
+                f"请回复引擎 ID（如 {example_engine} 括号内的 ID）或关键词（如 a）并发送图片，"
+                f"{self.search_params_timeout}秒内有效"
+            )
 
-    async def _handle_timeout(self, event: AstrMessageEvent, user_id: str):
+    async def _handle_timeout(self, event: AstrMessageEvent, state_key: str):
         """
         响应超时操作，移除用户状态并提示取消
 
         参数:
             event: 消息事件
-            user_id: 目标用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield文本提示
@@ -584,8 +637,8 @@ class ImgRevSearcherPlugin(Star):
             无
         """
         yield event.plain_result("等待超时，操作取消")
-        if user_id in self.user_states:
-            del self.user_states[user_id]
+        if state_key in self.user_states:
+            del self.user_states[state_key]
         event.stop_event()
 
     def _get_engine_by_name(self, engine_name: str) -> str:
@@ -596,19 +649,17 @@ class ImgRevSearcherPlugin(Star):
             engine_name: 引擎名称或关键词
             
         返回:
-            str: 实际的引擎标识符，如果未找到则返回原名称
+            str: 实际的引擎标识符，如果未找到则返回小写名称
         """
         engine_name_lower = engine_name.lower()
-        if engine_name_lower in self.engine_keywords:
-            return self.engine_keywords[engine_name_lower]
-        return engine_name
+        return self.engine_keywords.get(engine_name_lower, engine_name_lower)
 
-    def _clear_waiting_states_before_search(self, user_id: str):
+    def _clear_waiting_states_before_search(self, state_key: str):
         """
         在执行搜索前清除用户等待状态
         
         参数:
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             无
@@ -616,17 +667,17 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
-        if user_id in self.user_states:
-            del self.user_states[user_id]
+        if state_key in self.user_states:
+            del self.user_states[state_key]
 
-    async def _handle_waiting_text_confirm(self, event: AstrMessageEvent, state: dict, user_id: str):
+    async def _handle_waiting_text_confirm(self, event: AstrMessageEvent, state: dict, state_key: str):
         """
         等待用户是否主动获取文本格式结果
 
         参数:
             event: 事件对象
             state: 用户状态
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield文本消息
@@ -636,7 +687,7 @@ class ImgRevSearcherPlugin(Star):
         """
         message_text = get_message_text(event.message_obj)
         if time.time() - state["timestamp"] > self.text_confirm_timeout:
-            del self.user_states[user_id]
+            del self.user_states[state_key]
             event.stop_event()
             return
         elif message_text.strip().lower() == "是":
@@ -658,17 +709,17 @@ class ImgRevSearcherPlugin(Star):
                     await event.send(event.chain_result([nodes]))
                 except Exception as e:
                     yield event.plain_result(f"发送搜索结果失败: {str(e)}")
-            del self.user_states[user_id]
+            del self.user_states[state_key]
             event.stop_event()
 
-    async def _handle_waiting_engine(self, event: AstrMessageEvent, state: dict, user_id: str):
+    async def _handle_waiting_engine(self, event: AstrMessageEvent, state: dict, state_key: str):
         """
         用户需要提供引擎名时的处理器
 
         参数:
             event: 消息事件
             state: 用户状态
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield流程消息
@@ -676,10 +727,10 @@ class ImgRevSearcherPlugin(Star):
         异常:
             输入错误会触发二次确认，超两次重试直接取消
         """
-        example_engine = self.available_engines[0]
-        message_text = get_message_text(event.message_obj).lower()
+        example_engine = _format_engine_name(self.available_engines[0])
+        message_text = get_message_text(event.message_obj)
         if not message_text:
-            yield event.plain_result(f"请回复有效的引擎名（如{example_engine}）")
+            yield event.plain_result(f"请回复有效的引擎 ID（如 {example_engine} 括号内的 ID）")
             state["timestamp"] = time.time()
             event.stop_event()
             return
@@ -687,19 +738,26 @@ class ImgRevSearcherPlugin(Star):
         if actual_engine in self.available_engines:
             state["engine"] = actual_engine
             if state.get("preloaded_img"):
-                self._clear_waiting_states_before_search(user_id)
+                self._clear_waiting_states_before_search(state_key)
                 try:
                     async for result in self._perform_search(event, state["engine"], state["preloaded_img"]):
                         yield result
                 except Exception:
+                    logger.exception("搜索失败，引擎：%s", state["engine"])
                     yield event.plain_result("搜索失败，请重试")
             else:
                 state["step"] = "waiting_image"
                 state["timestamp"] = time.time()
-                yield event.plain_result(f"已选择引擎: {message_text}，请在{self.search_params_timeout}秒内发送一张图片，我会进行搜索")
+                yield event.plain_result(
+                    f"已选择引擎: {_format_engine_name(actual_engine)}，"
+                    f"请在{self.search_params_timeout}秒内发送一张图片，我会进行搜索"
+                )
         else:
             if actual_engine in ALL_ENGINES and actual_engine not in self.available_engines:
-                yield event.plain_result(f"引擎 '{message_text}' 已被禁用，请联系管理员在配置中启用或选择其他引擎（如{example_engine}）")
+                yield event.plain_result(
+                    f"引擎 '{_format_engine_name(actual_engine)}' 已被禁用，"
+                    f"请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
+                )
                 state["timestamp"] = time.time()
                 async for result in self._send_engine_prompt(event, state):
                     yield result
@@ -708,22 +766,24 @@ class ImgRevSearcherPlugin(Star):
                 state["invalid_attempts"] += 1
                 if state["invalid_attempts"] >= 2:
                     yield event.plain_result("连续两次输入错误的引擎名，已取消操作")
-                    del self.user_states[user_id]
+                    del self.user_states[state_key]
                 else:
-                    yield event.plain_result(f"引擎 '{message_text}' 不存在，请回复有效的引擎名（如{example_engine}）")
+                    yield event.plain_result(
+                        f"引擎 '{message_text}' 不存在，请回复有效的引擎 ID（如 {example_engine} 括号内的 ID）"
+                    )
                     state["timestamp"] = time.time()
                     async for result in self._send_engine_prompt(event, state):
                         yield result
         event.stop_event()
 
-    async def _handle_waiting_both(self, event, state, user_id):
+    async def _handle_waiting_both(self, event, state, state_key):
         """
         等待用户同时给出引擎与图片输入的处理逻辑
 
         参数:
             event: 事件对象
             state: 用户状态
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield文本提示/搜索结果
@@ -731,8 +791,8 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
-        example_engine = self.available_engines[0] if self.available_engines else None
-        message_text = get_message_text(event.message_obj).lower()
+        example_engine = _format_engine_name(self.available_engines[0]) if self.available_engines else None
+        message_text = get_message_text(event.message_obj)
         img_urls = get_img_urls(event.message_obj)
         updated = False
         if message_text and not state.get('engine'):
@@ -742,7 +802,8 @@ class ImgRevSearcherPlugin(Star):
                 updated = True
             elif actual_engine in ALL_ENGINES:
                 yield event.plain_result(
-                    f"引擎 '{message_text}' 已被禁用，请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
+                    f"引擎 '{_format_engine_name(actual_engine)}' 已被禁用，"
+                    f"请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
                 )
                 async for result in self._send_engine_prompt(event, state):
                     yield result
@@ -753,12 +814,12 @@ class ImgRevSearcherPlugin(Star):
                 state["invalid_attempts"] += 1
                 if state["invalid_attempts"] >= 2:
                     yield event.plain_result("连续两次输入错误的引擎名，已取消操作")
-                    del self.user_states[user_id]
+                    del self.user_states[state_key]
                     event.stop_event()
                     return
                 else:
                     yield event.plain_result(
-                        f"引擎 '{message_text}' 不存在，请回复有效的引擎名（如{example_engine}）"
+                        f"引擎 '{message_text}' 不存在，请回复有效的引擎 ID（如 {example_engine} 括号内的 ID）"
                     )
                     async for result in self._send_engine_prompt(event, state):
                         yield result
@@ -773,11 +834,12 @@ class ImgRevSearcherPlugin(Star):
             state["preloaded_img"] = img_buffer
             updated = True
         if state.get("engine") and state.get("preloaded_img"):
-            self._clear_waiting_states_before_search(user_id)
+            self._clear_waiting_states_before_search(state_key)
             try:
                 async for result in self._perform_search(event, state["engine"], state["preloaded_img"]):
                     yield result
             except Exception:
+                logger.exception("搜索失败，引擎：%s", state["engine"])
                 yield event.plain_result("搜索失败，请重试")
             event.stop_event()
             return
@@ -789,21 +851,21 @@ class ImgRevSearcherPlugin(Star):
             return
         state["timestamp"] = time.time()
         if not state.get('engine') and not state.get('preloaded_img'):
-            yield event.plain_result(f"请提供引擎名（如{example_engine}）和图片")
+            yield event.plain_result(f"请提供引擎 ID（如 {example_engine} 括号内的 ID）和图片")
         elif not state.get('engine'):
-            yield event.plain_result(f"请提供引擎名（如{example_engine}）")
+            yield event.plain_result(f"请提供引擎 ID（如 {example_engine} 括号内的 ID）")
         elif not state.get('preloaded_img'):
             yield event.plain_result("请提供图片")
         event.stop_event()
 
-    async def _handle_waiting_image(self, event: AstrMessageEvent, state: dict, user_id: str):
+    async def _handle_waiting_image(self, event: AstrMessageEvent, state: dict, state_key: str):
         """
         处理仅等待图片输入的用户状态
 
         参数:
             event: 消息事件
             state: 用户状态
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield消息
@@ -819,9 +881,13 @@ class ImgRevSearcherPlugin(Star):
         elif is_image_url(message_text):
             img_buffer = await self._download_img(message_text)
         if img_buffer:
-            self._clear_waiting_states_before_search(user_id)
-            async for result in self._perform_search(event, state["engine"], img_buffer):
-                yield result
+            self._clear_waiting_states_before_search(state_key)
+            try:
+                async for result in self._perform_search(event, state["engine"], img_buffer):
+                    yield result
+            except Exception:
+                logger.exception("搜索失败，引擎：%s", state["engine"])
+                yield event.plain_result("搜索失败，请重试")
             event.stop_event()
         else:
             yield event.plain_result("请发送一张图片或图片链接")
@@ -844,7 +910,7 @@ class ImgRevSearcherPlugin(Star):
                         'message': 错误提示消息
                     }
         """
-        example_engine = self.available_engines[0] if self.available_engines else None
+        example_engine = _format_engine_name(self.available_engines[0]) if self.available_engines else None
         message_text = get_message_text(event.message_obj)
         img_urls = get_img_urls(event.message_obj)
         parts = message_text.strip().split()
@@ -856,7 +922,7 @@ class ImgRevSearcherPlugin(Star):
             if is_image_url(parts[1]):
                 url_from_text = parts[1]
             else:
-                potential_engine = parts[1].lower()
+                potential_engine = parts[1]
                 actual_engine = self._get_engine_by_name(potential_engine)
                 if actual_engine in self.available_engines:
                     engine = actual_engine
@@ -864,13 +930,19 @@ class ImgRevSearcherPlugin(Star):
                     error = {
                         'type': 'disabled_engine',
                         'engine_name': potential_engine,
-                        'message': f"引擎 '{potential_engine}' 已被禁用，请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
+                        'message': (
+                            f"引擎 '{_format_engine_name(actual_engine)}' 已被禁用，"
+                            f"请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
+                        )
                     }
                 else:
                     error = {
                         'type': 'invalid_engine',
                         'engine_name': potential_engine,
-                        'message': f"引擎 '{potential_engine}' 不存在，请提供有效的引擎名（如{example_engine}）"
+                        'message': (
+                            f"引擎 '{potential_engine}' 不存在，请提供有效的引擎 ID"
+                            f"（如 {example_engine} 括号内的 ID）"
+                        )
                     }
                 if len(parts) > 2 and is_image_url(parts[2]):
                     url_from_text = parts[2]
@@ -880,13 +952,13 @@ class ImgRevSearcherPlugin(Star):
             img_buffer = await self._download_img(url_from_text)
         return engine, img_buffer, error
 
-    async def _handle_initial_search_command(self, event: AstrMessageEvent, user_id: str):
+    async def _handle_initial_search_command(self, event: AstrMessageEvent, state_key: str):
         """
         处理最初 "以图搜图" 命令自动分流与预处理
 
         参数:
             event: 消息事件
-            user_id: 用户ID
+            state_key: 会话与用户组成的状态键
 
         返回:
             yield提示或结果
@@ -898,8 +970,8 @@ class ImgRevSearcherPlugin(Star):
             yield event.plain_result("当前没有可用的搜索引擎，请联系管理员在配置中启用至少一个引擎")
             event.stop_event()
             return
-        if user_id in self.user_states:
-            del self.user_states[user_id]
+        if state_key in self.user_states:
+            del self.user_states[state_key]
         engine, img_buffer, error = await self._parse_initial_command(event)
         if error:
             state = {
@@ -910,18 +982,19 @@ class ImgRevSearcherPlugin(Star):
             }
             if error['type'] == 'invalid_engine':
                 state["invalid_attempts"] = 1  
-            self.user_states[user_id] = state
+            self.user_states[state_key] = state
             yield event.plain_result(error['message'])
             async for result in self._send_engine_prompt(event, state):
                 yield result
             event.stop_event()
             return
         if engine and img_buffer:
-            self._clear_waiting_states_before_search(user_id)
+            self._clear_waiting_states_before_search(state_key)
             try:
                 async for result in self._perform_search(event, engine, img_buffer):
                     yield result
             except Exception:
+                logger.exception("搜索失败，引擎：%s", engine)
                 yield event.plain_result("搜索失败，请重试")
             event.stop_event()
             return
@@ -931,7 +1004,7 @@ class ImgRevSearcherPlugin(Star):
             "preloaded_img": img_buffer,
             "engine": engine
         }
-        self.user_states[user_id] = state
+        self.user_states[state_key] = state
         async for result in self._send_engine_prompt(event, state):
             yield result
         event.stop_event()
@@ -950,25 +1023,25 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
-        user_id = event.get_sender_id()
-        message_text = get_message_text(event.message_obj)
+        state_key = self._state_key(event)
+        message_text_lower = get_message_text(event.message_obj).lower()
         # 检查是否以任意一个触发关键词开头
-        if any(message_text.strip().startswith(keyword) for keyword in self.trigger_keywords):
-            async for result in self._handle_initial_search_command(event, user_id):
+        if any(message_text_lower.startswith(keyword.lower()) for keyword in self.trigger_keywords):
+            async for result in self._handle_initial_search_command(event, state_key):
                 yield result
             return
-        state = self.user_states.get(user_id)
+        state = self.user_states.get(state_key)
         if not state:
             return
         if state.get("step") == "waiting_text_confirm" and time.time() - state["timestamp"] > self.text_confirm_timeout:
-            del self.user_states[user_id]
+            del self.user_states[state_key]
             event.stop_event()
             return
         if time.time() - state["timestamp"] > self.search_params_timeout:
-            async for result in self._handle_timeout(event, user_id):
+            async for result in self._handle_timeout(event, state_key):
                 yield result
             return
         handler = self.state_handlers.get(state.get("step"))
         if handler:
-            async for result in handler(event, state, user_id):
+            async for result in handler(event, state, state_key):
                 yield result

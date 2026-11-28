@@ -52,7 +52,7 @@
 
 ## 阶段 1：Bug 修复（高优先级）
 
-- [ ] **1.1 会话状态按"会话+用户"隔离**
+- [x] **1.1 会话状态按"会话+用户"隔离**
   - 位置：`main.py` 所有 `user_id = event.get_sender_id()` 及 `self.user_states[...]` 的使用处（`on_message`、`_perform_search`、各 `_handle_*`）。
   - 新增方法：
     ```python
@@ -62,19 +62,19 @@
   - 所有原本以 `user_id` 为 key 的地方改用 `self._state_key(event)`。handler 签名中的 `user_id` 参数可保留名字但传入 state_key。
   - **验收**：同一用户在群 A 发起搜图后，在群 B 发图不会被插件响应。
 
-- [ ] **1.2 `_handle_waiting_image` 增加异常兜底**
+- [x] **1.2 `_handle_waiting_image` 增加异常兜底**
   - 位置：`main.py` `_handle_waiting_image`（约 L813-L841）。
   - 用 `try/except Exception` 包裹 `_perform_search` 的 `async for`，异常时 `yield event.plain_result("搜索失败，请重试")`，并用 `logger.exception` 记录（`from astrbot.api import logger`）。
   - 同时把其他分支里的裸 `except Exception: yield "搜索失败"` 也补上 `logger.exception(...)`，便于排查。
 
-- [ ] **1.3 选择引擎后的提示显示真实引擎名**
+- [x] **1.3 选择引擎后的提示显示真实引擎名**
   - 位置：`_handle_waiting_engine` 中 `f"已选择引擎: {message_text}..."`（约 L713）。
   - 改为 `f"已选择引擎: {ENGINES[actual_engine]['label']}（{actual_engine}）..."`。
 
-- [ ] **1.4 放宽 `is_image_url`**
+- [x] **1.4 放宽 `is_image_url`**
   - 位置：`main.py` L47-L60。
   - 新规则：支持 `http://` 和 `https://`；用 `urllib.parse.urlparse` 取 `path` 判断扩展名（忽略 query/fragment）；另外对已知图床域名（如 `multimedia.nt.qq.com.cn`、`gchat.qpic.cn`）即便无扩展名也返回 True。
-  - **验收**（写进测试 4.2）：
+  - **验收**（写进测试 4.5）：
     - `https://a.com/x.jpg?w=100` → True
     - `http://a.com/x.PNG` → True
     - `https://a.com/page.html` → False
