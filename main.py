@@ -11,7 +11,7 @@ import httpx
 from PIL import Image, ImageDraw, ImageFont
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import Image as AstrImage, Nodes, Node, Plain
+from astrbot.api.message_components import File, Image as AstrImage, Nodes, Node, Plain, Reply
 from astrbot.api.star import Context, Star, register
 from .ImgRevSearcher.model import BaseSearchModel
 from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES, EXTENSIONLESS_IMAGE_HOSTS
@@ -31,6 +31,8 @@ COLOR_THEME = {
     "shadow": (0, 0, 0, 30),
     "hint": (100, 100, 100)
 }
+
+IMAGE_FILE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff'}
 
 def is_image_url(text: str) -> bool:
     """
@@ -98,6 +100,28 @@ def get_img_urls(message) -> str:
     异常:
         无
     """
+    def find_component_url(components, *, include_files: bool = True) -> str:
+        for component in components:
+            if isinstance(component, Reply) and component.chain:
+                url = find_component_url(component.chain, include_files=False)
+                if url:
+                    return url
+            elif isinstance(component, AstrImage):
+                for url in (component.url, component.file):
+                    if url and url.lower().startswith(('http://', 'https://')):
+                        return url
+            elif include_files and isinstance(component, File):
+                extension = os.path.splitext((component.name or '').lower())[1]
+                if extension in IMAGE_FILE_EXTENSIONS and component.url:
+                    return component.url
+        return ''
+
+    components = getattr(message, 'message', []) or []
+    url = find_component_url(components)
+    if url:
+        return url
+
+    # 找不到类型化组件时，保留不同平台适配器原有的正则提取方式。
     raw_message = getattr(message, 'raw_message', '')
     if isinstance(raw_message, dict) and "message" in raw_message:
         raw_message_str = str(raw_message.get("message", []))
@@ -107,15 +131,14 @@ def get_img_urls(message) -> str:
         file_match = re.search(r"'type':\s*'file'.*?'file':\s*'([^']+)'", raw_message_str)
         if file_match:
             filename = file_match.group(1)
-            IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff'}
-            if os.path.splitext(filename.lower())[1] in IMAGE_EXTS:
-                for component in getattr(message, 'message', []):
+            if os.path.splitext(filename.lower())[1] in IMAGE_FILE_EXTENSIONS:
+                for component in components:
                     component_str = str(component)
                     if "type='File'" in component_str:
                         url_match = re.search(r"url='([^']+)'", component_str)
                         if url_match:
                             return url_match.group(1)
-    for component in getattr(message, 'message', []):
+    for component in components:
         component_str = str(component)
         if "type='Image'" in component_str:
             url_match = re.search(r"url='([^']+)'", component_str)
@@ -261,6 +284,27 @@ class ImgRevSearcherPlugin(Star):
         """
         return f"{event.unified_msg_origin}:{event.get_sender_id()}"
 
+    def _is_state_expired(self, state: dict, now: float) -> bool:
+        """
+        按状态类型判断是否已经超时
+
+        参数:
+            state: 用户状态
+            now: 当前时间戳
+
+        返回:
+            bool: 状态已超时则为 True
+
+        异常:
+            无
+        """
+        timeout = (
+            self.text_confirm_timeout
+            if state.get("step") == "waiting_text_confirm"
+            else self.search_params_timeout
+        )
+        return now - state["timestamp"] > timeout
+
     async def cleanup_loop(self):
         """
         定时清理超时无响应的用户状态数据
@@ -269,11 +313,11 @@ class ImgRevSearcherPlugin(Star):
             无（彻底失效的用户会被字典剔除）
         """
         while True:
-            await asyncio.sleep(600)
+            await asyncio.sleep(60)
             now = time.time()
             to_delete = [
                 state_key for state_key, state in list(self.user_states.items())
-                if now - state['timestamp'] > self.search_params_timeout
+                if self._is_state_expired(state, now)
             ]
             for state_key in to_delete:
                 del self.user_states[state_key]
@@ -302,14 +346,28 @@ class ImgRevSearcherPlugin(Star):
             io.BytesIO or None: 成功则为图片数据流，否则None
 
         异常:
-            网络异常会吞掉，返回None
+            下载失败时记录原因并返回None
         """
+        max_size = 20 * 1024 * 1024
         try:
-            r = await self.client.get(url, timeout=15)
-            if r.status_code == 200:
-                return io.BytesIO(r.content)
-        except Exception:
-            pass
+            async with self.client.stream("GET", url, timeout=15, follow_redirects=True) as response:
+                if response.status_code != 200:
+                    logger.warning("下载图片失败：HTTP %s", response.status_code)
+                    return None
+                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if not content_type.startswith("image/") and content_type != "application/octet-stream":
+                    logger.warning("下载图片失败：不支持的 Content-Type %s", content_type or "（缺失）")
+                    return None
+                buffer = io.BytesIO()
+                async for chunk in response.aiter_bytes():
+                    if buffer.tell() + len(chunk) > max_size:
+                        logger.warning("下载图片失败：文件超过 20 MiB")
+                        return None
+                    buffer.write(chunk)
+                buffer.seek(0)
+                return buffer
+        except Exception as exc:
+            logger.warning("下载图片失败：%s", exc)
         return None
 
     async def get_imgs(self, img_urls: List[str]) -> List[io.BytesIO]:
@@ -567,16 +625,29 @@ class ImgRevSearcherPlugin(Star):
                 engines = self.available_engines[:1]
 
         async def run_one(name: str):
+            search = asyncio.create_task(
+                self.search_model.search(api=name, file=file_bytes, raise_on_error=True)
+            )
             try:
-                return name, await self.search_model.search(api=name, file=file_bytes)
-            except Exception:
-                return name, None
+                result = await asyncio.wait_for(search, timeout=25)
+                return name, result, None
+            except Exception as exc:
+                # wait_for 触发超时时会取消任务，引擎主动抛出的超时仍是请求错误。
+                if isinstance(exc, asyncio.TimeoutError) and search.cancelled():
+                    return name, None, "请求超时"
+                message = re.split(r"[\r\n。！？]|[.!?](?=\s|$)", str(exc).strip(), maxsplit=1)[0]
+                message = message.strip() or type(exc).__name__
+                if len(message) > 120:
+                    message = f"{message[:119]}…"
+                return name, None, f"请求出错：{message}"
 
         results = await asyncio.gather(*[run_one(name) for name in engines])
         parts = []
-        for name, text in results:
+        for name, text, failure in results:
             heading = f"【{_format_engine_name(name)} 搜索结果】"
-            if text:
+            if failure:
+                parts.append(f"{heading}{failure}")
+            elif text:
                 parts.append(f"{heading}\n{text}")
             else:
                 parts.append(f"{heading}未找到相关结果")
@@ -1033,15 +1104,16 @@ class ImgRevSearcherPlugin(Star):
         state = self.user_states.get(state_key)
         if not state:
             return
-        if state.get("step") == "waiting_text_confirm" and time.time() - state["timestamp"] > self.text_confirm_timeout:
-            del self.user_states[state_key]
-            event.stop_event()
+        step = state.get("step")
+        if self._is_state_expired(state, time.time()):
+            if step == "waiting_text_confirm":
+                del self.user_states[state_key]
+                event.stop_event()
+            else:
+                async for result in self._handle_timeout(event, state_key):
+                    yield result
             return
-        if time.time() - state["timestamp"] > self.search_params_timeout:
-            async for result in self._handle_timeout(event, state_key):
-                yield result
-            return
-        handler = self.state_handlers.get(state.get("step"))
+        handler = self.state_handlers.get(step)
         if handler:
             async for result in handler(event, state, state_key):
                 yield result

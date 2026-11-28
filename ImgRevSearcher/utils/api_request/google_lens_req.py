@@ -317,6 +317,8 @@ class GoogleLens:
         url: Optional[str] = None,
         file: FileContent = None,
         q: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
         **kwargs: Any,
     ) -> Union[GoogleLensResponse, GoogleLensExactMatchesResponse]:
         """
@@ -326,15 +328,21 @@ class GoogleLens:
             url: 图像URL
             file: 本地文件内容
             q: 搜索查询词，对于exact_matches类型会被忽略
+            raise_on_error: 是否将请求层记录的错误作为异常抛出
             **kwargs: 其他搜索参数
             
         返回:
             Union[GoogleLensResponse, GoogleLensExactMatchesResponse]: 根据搜索类型返回相应的响应对象
+
+        异常:
+            RuntimeError: 开启异常透传且请求失败时抛出
         """
         if q is not None and self.search_type == "exact_matches":
             q = None
         
         resp = await self._perform_image_search(url, file, q)
+        if raise_on_error and "error" in resp:
+            raise RuntimeError(resp["error"])
         
         if self.search_type == "exact_matches":
             response = GoogleLensExactMatchesResponse(resp['text'], resp['url'])

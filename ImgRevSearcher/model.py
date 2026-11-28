@@ -161,8 +161,15 @@ class BaseSearchModel:
             return jpeg_io.getvalue()
         return await asyncio.to_thread(convert_image)
 
-    async def search(self, api: str, file: FileContent = None,
-                     url: Optional[str] = None, **kwargs: Any) -> Optional[str]:
+    async def search(
+        self,
+        api: str,
+        file: FileContent = None,
+        url: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
+        **kwargs: Any,
+    ) -> Optional[str]:
         """
         执行图像反向搜索
 
@@ -170,6 +177,7 @@ class BaseSearchModel:
             api: 搜索引擎API名称
             file: 本地文件内容
             url: 图像URL
+            raise_on_error: 是否透传引擎异常，默认返回None
             **kwargs: 其他搜索参数
 
         返回:
@@ -177,6 +185,7 @@ class BaseSearchModel:
 
         异常:
             ValueError: 当API不支持或参数错误时抛出
+            Exception: 开启异常透传时抛出引擎异常
         """
         if api not in ENGINE_MAP:
             available = ", ".join(ENGINE_MAP.keys())
@@ -213,6 +222,7 @@ class BaseSearchModel:
                 
                 engine_instance = engine_class(**engine_params, **google_config)
                 try:
+                    search_params["raise_on_error"] = raise_on_error
                     response = await engine_instance.search(file=file, url=url, **search_params)
                     return response.show_result()
                 finally:
@@ -242,6 +252,8 @@ class BaseSearchModel:
                     response = await engine_instance.search(file=file, url=url, **search_params)
                 return response.show_result()
         except Exception:
+            if raise_on_error:
+                raise
             return None
 
     async def search_and_print(self, api: str, file: FileContent = None,
