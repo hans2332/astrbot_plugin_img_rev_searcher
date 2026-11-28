@@ -304,6 +304,12 @@ __THEME_CSS__
 .row label { flex: 1; min-width: 0 }
 .row .hint { display: block; margin-top: 2px }
 .row input:not([type=checkbox]) { width: min(190px, 42%) }
+.cookie-fields { min-width: 0; margin: 0 0 12px; padding: 0; border: 0 }
+.cookie-fields legend { padding: 0 }
+.cookie-fields .hint { margin: 2px 0 6px }
+.cookie-part { display: grid; grid-template-columns: minmax(0, 1fr) min(190px, 56%); align-items: center; gap: 10px; margin-top: 8px }
+.cookie-part label { overflow-wrap: anywhere }
+.cookie-fields + .row { border-top: 1px solid var(--border) }
 input[type=checkbox] {
   appearance: none;
   display: inline-block;
@@ -472,7 +478,14 @@ textarea { width: 100%; min-height: 72px; resize: vertical }
 </div>
 
 <div class="card"><h2>引擎 Cookie（只写不读）</h2>
-<div class="row"><label for="ehentai_cookie">E-Hentai Cookie<span class="hint" id="ehentai_cookie_state"></span><span class="hint">格式：ipb_member_id=…; ipb_pass_hash=…; igneous=…，ExHentai 搜索必须提供有效 Cookie</span></label><input type="password" id="ehentai_cookie" placeholder="留空 = 不修改"></div>
+<fieldset class="cookie-fields" id="ehentai_cookie_fields" aria-describedby="ehentai_cookie_state ehentai_cookie_hint">
+  <legend>E-Hentai Cookie</legend>
+  <p class="hint" id="ehentai_cookie_state"></p>
+  <p class="hint" id="ehentai_cookie_hint">只粘贴字段的值，保存时会自动拼接并替换整组 Cookie。三个字段都留空时保留原值。</p>
+  <div class="cookie-part"><label for="ehentai_member_id">ipb_member_id</label><input type="password" id="ehentai_member_id" data-cookie-part="ipb_member_id" placeholder="更新时必填" autocomplete="off"></div>
+  <div class="cookie-part"><label for="ehentai_pass_hash">ipb_pass_hash</label><input type="password" id="ehentai_pass_hash" data-cookie-part="ipb_pass_hash" placeholder="更新时必填" autocomplete="off"></div>
+  <div class="cookie-part"><label for="ehentai_igneous">igneous</label><input type="password" id="ehentai_igneous" data-cookie-part="igneous" placeholder="ExHentai 需填写" autocomplete="off"></div>
+</fieldset>
 <div class="row"><label for="google_cookie">Google Cookie<span class="hint" id="google_cookie_state"></span><span class="hint">Google Lens 用；无痕模式 Cookie 有效期约 1 天。引擎当前关闭时填了暂不生效</span></label><input type="password" id="google_cookie" placeholder="留空 = 不修改"></div>
 </div>
 
@@ -522,9 +535,8 @@ textarea { width: 100%; min-height: 72px; resize: vertical }
 <ol>
 <li>电脑浏览器登录 <code>e-hentai.org</code>；</li>
 <li>按 <code>F12</code> 打开开发者工具 →「应用（Application）」→「Cookie」→ 选中 e-hentai.org；</li>
-<li>找到 <code>ipb_member_id</code>、<code>ipb_pass_hash</code>、<code>igneous</code> 三个值，按这个格式拼好填到本页「E-Hentai Cookie」：</li>
+<li>把 <code>ipb_member_id</code>、<code>ipb_pass_hash</code> 和 <code>igneous</code> 的值分别粘贴到上方同名输入框，点「保存设置」即可。使用 ExHentai 时，三个值都要填。</li>
 </ol>
-<p><code>ipb_member_id=值1; ipb_pass_hash=值2; igneous=值3</code></p>
 <p>没有这组 Cookie 时 E-Hentai 只能搜到受限结果，ExHentai 则完全搜不了。Cookie 等于你的登录凭证，不要发给任何人；过期了重新复制一遍即可。</p>
 </details>
 <details>
@@ -551,6 +563,7 @@ textarea { width: 100%; min-height: 72px; resize: vertical }
 const $ = id => document.getElementById(id);
 const ENGINE_META = __ENGINES_META__;
 const ENGINE_NAMES = Object.keys(ENGINE_META);
+const ehentaiCookieInputs = Array.from($("ehentai_cookie_fields").querySelectorAll("input[data-cookie-part]"));
 let savedBody = null;
 let saving = false;
 let toastTimer;
@@ -622,14 +635,20 @@ async function load(){
   $("saucenao_numres").value = c.saucenao.numres;
   $("saucenao_minsim").value = c.saucenao.minsim;
   $("auto_google_cookie_enabled").checked = !!c.auto_google_cookie.enabled;
-  $("ehentai_cookie_state").textContent = c.cookies.ehentai_set ? "当前已设置，留空表示不修改" : "当前未设置";
+  $("ehentai_cookie_state").textContent = c.cookies.ehentai_set ? "当前已设置" : "当前未设置";
   $("google_cookie_state").textContent = c.cookies.google_set ? "当前已设置，留空表示不修改" : "当前未设置";
   renderTutorial(c);
   savedBody = JSON.stringify(configBody());
   $("settings").disabled = saving;
   updateSaveState();
 }
-function configBody(){
+function ehentaiCookieValues(){
+  return ehentaiCookieInputs.map(input => input.value.trim());
+}
+function configBody(ehentaiValues = ehentaiCookieValues()){
+  const ehentaiCookie = ehentaiCookieInputs
+    .map((input, i) => ehentaiValues[i] ? input.dataset.cookiePart + "=" + ehentaiValues[i] : "")
+    .filter(Boolean).join("; ");
   const body = {
     proxies: $("proxies").value.trim(),
     auto_send_text_results: $("auto_send_text_results").checked,
@@ -651,7 +670,7 @@ function configBody(){
     },
     auto_google_cookie: { enabled: $("auto_google_cookie_enabled").checked },
     cookies: {
-      ehentai: $("ehentai_cookie").value,
+      ehentai: ehentaiCookie,
       google: $("google_cookie").value
     }
   };
@@ -685,7 +704,16 @@ function showSaveToast(message, ok){
   toastTimer = setTimeout(() => { toast.hidden = true; }, 3000);
 }
 $("save").onclick = async () => {
-  const body = JSON.stringify(configBody());
+  const values = ehentaiCookieValues();
+  if(values.some(Boolean) && (!values[0] || !values[1])){
+    showSaveToast("更新 E-Hentai Cookie 时，请同时填写 ipb_member_id 和 ipb_pass_hash。", false);
+    return;
+  }
+  if(values.some(value => /[;\\s]/.test(value))){
+    showSaveToast("请在 E-Hentai Cookie 的输入框里分别粘贴字段的值。", false);
+    return;
+  }
+  const body = JSON.stringify(configBody(values));
   saving = true;
   $("settings").disabled = true;
   updateSaveState();
@@ -694,7 +722,7 @@ $("save").onclick = async () => {
     const d = await r.json().catch(() => ({}));
     if(!r.ok){ showSaveToast(d.error || ("保存失败（" + r.status + "）"), false); return; }
     $("saucenao_api_key").value = "";
-    $("ehentai_cookie").value = "";
+    ehentaiCookieInputs.forEach(input => { input.value = ""; });
     $("google_cookie").value = "";
     savedBody = JSON.stringify(configBody());
     try {
