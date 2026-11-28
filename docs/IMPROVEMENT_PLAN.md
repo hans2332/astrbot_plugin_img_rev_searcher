@@ -80,7 +80,7 @@
     - `https://a.com/page.html` → False
     - `以图搜图` → False
 
-- [ ] **1.5 用组件类型替代正则提取图片 URL**
+- [x] **1.5 用组件类型替代正则提取图片 URL**
   - 位置：`get_img_urls`（L92-L128）。
   - 改为遍历 `event.message_obj.message`：
     - `isinstance(comp, Image)` → 返回 `comp.url or comp.file`（取以 http 开头者）；
@@ -90,7 +90,7 @@
   - 需要的导入：`from astrbot.api.message_components import Image, Reply, File`（注意与现有 `Image as AstrImage` 别名一致，不要和 PIL 的 `Image` 冲突，建议统一 `import astrbot.api.message_components as Comp`）。
   - **验收**：直接发图、引用图片、发图片文件三种方式均能搜索。
 
-- [ ] **1.6 图片下载加安全限制**
+- [x] **1.6 图片下载加安全限制**
   - 位置：`_download_img`（L267-L286）。
   - 要求：
     - 使用 `self.client.stream("GET", url, timeout=15, follow_redirects=True)`；
@@ -98,12 +98,12 @@
     - 累计读取超过 `20 * 1024 * 1024` 字节立即中止并返回 None；
     - 失败时 `logger.warning` 记录原因（不要再静默 `pass`）。
 
-- [ ] **1.7 LLM 工具单引擎超时**
+- [x] **1.7 LLM 工具单引擎超时**
   - 位置：`multi_engine_image_search` 内的 `run_one`（L540-L544）。
   - 改为 `await asyncio.wait_for(self.search_model.search(...), timeout=25)`，超时返回 `(name, None)` 并在结果中标注"超时"而不是"未找到"。
   - 区分三种结果文案：`未找到相关结果` / `请求超时` / `请求出错：{简短错误}`。
 
-- [ ] **1.8 `cleanup_loop` 使用正确的超时**
+- [x] **1.8 `cleanup_loop` 使用正确的超时**
   - 位置：L237-L252。`waiting_text_confirm` 状态应以 `text_confirm_timeout` 判断，其余用 `search_params_timeout`；清理间隔从 600s 改为 60s。
   - `preloaded_img`（BytesIO）随状态删除即可被回收，无需额外处理。
 
