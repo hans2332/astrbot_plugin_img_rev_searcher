@@ -140,7 +140,9 @@ WebUI 截图将在真机验收后补充。
 
 ### E-Hentai Cookie 怎么获取？
 
-登录 E-Hentai，打开浏览器开发者工具的 **应用 → Cookie**，找到对应站点下的 `ipb_member_id`、`ipb_pass_hash` 和 `igneous`。将值按下面的格式填入 `default_cookies.ehentai`。 [E-Hentai](https://e-hentai.org/)
+登录 E-Hentai，打开浏览器开发者工具的 **应用 → Cookie**，找到对应站点下的 `ipb_member_id`、`ipb_pass_hash` 和 `igneous`。在插件 WebUI 的 **E-Hentai Cookie** 区域分别粘贴三个值，保存时会自动拼接。更新时前两项必填，使用 ExHentai 时也需填写 `igneous`。 [E-Hentai](https://e-hentai.org/)
+
+直接编辑配置文件时，将完整 Cookie 填入 `default_cookies.ehentai`。
 
 ```text
 ipb_member_id=你的值; ipb_pass_hash=你的值; igneous=你的值
