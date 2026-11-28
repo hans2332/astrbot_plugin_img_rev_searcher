@@ -27,10 +27,10 @@ except Exception:  # pragma: no cover - 独立测试时无 AstrBot 环境
 
     logger = logging.getLogger("img_rev_searcher_webui")
 
-ENGINES = [
-    "animetrace", "baidu", "bing", "copyseeker",
-    "ehentai", "google", "saucenao", "tineye",
-]
+try:
+    from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
+except ImportError:  # pragma: no cover - 独立测试时作为顶层模块导入
+    from constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
 
 CONFIG_FILENAME = "astrbot_plugin_img_rev_searcher_config.json"
 
@@ -268,8 +268,8 @@ class PluginWebUI:
                 "search_params_timeout": (cfg.get("timeout_settings") or {}).get("search_params_timeout", 30),
                 "text_confirm_timeout": (cfg.get("timeout_settings") or {}).get("text_confirm_timeout", 30),
             },
-            "available_apis": {e: bool((cfg.get("available_apis") or {}).get(e, True)) for e in ENGINES},
-            "keyword": {"trigger_keywords": list((cfg.get("keyword") or {}).get("trigger_keywords") or ["以图搜图"])},
+            "available_apis": {e: bool((cfg.get("available_apis") or {}).get(e, True)) for e in ALL_ENGINES},
+            "keyword": {"trigger_keywords": list((cfg.get("keyword") or {}).get("trigger_keywords") or DEFAULT_TRIGGER_KEYWORDS)},
             "saucenao": {
                 "key_set": bool(key),
                 "hide": sn.get("hide", 3),
@@ -307,7 +307,7 @@ class PluginWebUI:
 
         apis = dict(cfg.get("available_apis") or {})
         incoming_apis = data.get("available_apis") or {}
-        for engine in ENGINES:
+        for engine in ALL_ENGINES:
             if engine in incoming_apis:
                 apis[engine] = bool(incoming_apis[engine])
         cfg["available_apis"] = apis
@@ -358,7 +358,7 @@ class PluginWebUI:
     async def handle_index(self, request):
         if not self._authed(request):
             return web.Response(text=LOGIN_HTML.replace("__ERR__", ""), content_type="text/html")
-        html = ADMIN_HTML.replace("__ENGINES__", json.dumps(ENGINES))
+        html = ADMIN_HTML.replace("__ENGINES__", json.dumps(ALL_ENGINES))
         return web.Response(text=html, content_type="text/html")
 
     async def handle_login(self, request):

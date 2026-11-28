@@ -106,13 +106,13 @@ class BaseSearchModel:
         now = time.time()
         if now - self._google_cookie_timestamp < self.auto_google_config.get("update_interval", 43200):
             return self._google_cookie
-        from .utils.cookie_manager import GoogleImagesCookieExtractor
-        extractor = GoogleImagesCookieExtractor(
-            remote_addr=self.auto_google_config.get("remote_addr") if self.auto_google_config.get("use_remote") else None,
-            headless=True,
-            timeout=30
-        )
         try:
+            from .utils.cookie_manager import GoogleImagesCookieExtractor
+            extractor = GoogleImagesCookieExtractor(
+                remote_addr=self.auto_google_config.get("remote_addr") if self.auto_google_config.get("use_remote") else None,
+                headless=True,
+                timeout=30
+            )
             result = await asyncio.to_thread(extractor.quick_run)
             if result:
                 self._google_cookie = result["cookie"]

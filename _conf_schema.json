@@ -351,7 +351,8 @@
       "enabled": {
         "description": "是否自动获取 Cookie",
         "type": "bool",
-        "default": true
+        "hint": "默认关闭。需额外安装 selenium（pip install selenium）及 Chrome/远程 Selenium 服务才可用，未安装时自动回退到手动填写的 Cookie",
+        "default": false
       },
       "use_remote": {
         "description": "是否使用远程 Selenium 服务",
