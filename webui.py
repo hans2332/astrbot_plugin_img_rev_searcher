@@ -113,6 +113,11 @@ a{color:#2563eb;text-decoration:none;font-size:13px}
 <div class="row"><label>最低相似度（minsim）</label><input type="number" id="saucenao_minsim" min="0" max="100"></div>
 </div>
 
+<div class="card"><h2>引擎 Cookie（只写不读）</h2>
+<div class="row"><label>E-Hentai Cookie<span class="hint" id="ehentai_cookie_state"></span><span class="hint">格式：ipb_member_id=…; ipb_pass_hash=…; igneous=…，ExHentai 搜索必须提供有效 Cookie</span></label><input type="password" id="ehentai_cookie" placeholder="留空 = 不修改"></div>
+<div class="row"><label>Google Cookie<span class="hint" id="google_cookie_state"></span><span class="hint">Google Lens 用；无痕模式 Cookie 有效期约 1 天。引擎当前关闭时填了暂不生效</span></label><input type="password" id="google_cookie" placeholder="留空 = 不修改"></div>
+</div>
+
 <div class="card"><h2>Google Lens</h2>
 <div class="row"><label>自动获取 Cookie<span class="hint">需要容器外浏览器服务配合，一般关闭；手动填 Cookie 不受影响</span></label><input type="checkbox" id="auto_google_cookie_enabled"></div>
 </div>
@@ -152,6 +157,8 @@ async function load(){
   $("saucenao_numres").value = c.saucenao.numres;
   $("saucenao_minsim").value = c.saucenao.minsim;
   $("auto_google_cookie_enabled").checked = !!c.auto_google_cookie.enabled;
+  $("ehentai_cookie_state").textContent = c.cookies.ehentai_set ? "当前已设置，留空表示不修改" : "当前未设置";
+  $("google_cookie_state").textContent = c.cookies.google_set ? "当前已设置，留空表示不修改" : "当前未设置";
 }
 $("save").onclick = async () => {
   const body = {
@@ -170,13 +177,17 @@ $("save").onclick = async () => {
       numres: parseInt($("saucenao_numres").value, 10),
       minsim: parseInt($("saucenao_minsim").value, 10)
     },
-    auto_google_cookie: { enabled: $("auto_google_cookie_enabled").checked }
+    auto_google_cookie: { enabled: $("auto_google_cookie_enabled").checked },
+    cookies: {
+      ehentai: $("ehentai_cookie").value,
+      google: $("google_cookie").value
+    }
   };
   ENGINE_NAMES.forEach(n => { body.available_apis[n] = $("engine_" + n).checked; });
   const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
   const msg = $("msg");
-  if(r.ok){ msg.className = "msg ok"; msg.textContent = d.message || "已保存"; $("saucenao_api_key").value = ""; load(); }
+  if(r.ok){ msg.className = "msg ok"; msg.textContent = d.message || "已保存"; $("saucenao_api_key").value = ""; $("ehentai_cookie").value = ""; $("google_cookie").value = ""; load(); }
   else { msg.className = "msg bad"; msg.textContent = d.error || ("保存失败（" + r.status + "）"); }
 };
 load();
@@ -226,6 +237,10 @@ class PluginWebUI:
                 "minsim": sn.get("minsim", 30),
             },
             "auto_google_cookie": {"enabled": bool((cfg.get("auto_google_cookie") or {}).get("enabled", False))},
+            "cookies": {
+                "ehentai_set": bool(((cfg.get("default_cookies") or {}).get("ehentai") or "")),
+                "google_set": bool(((cfg.get("default_cookies") or {}).get("google") or "")),
+            },
         }
 
     def _apply_update(self, data: dict) -> None:
@@ -280,6 +295,14 @@ class PluginWebUI:
         auto_cookie = dict(cfg.get("auto_google_cookie") or {})
         auto_cookie["enabled"] = bool((data.get("auto_google_cookie") or {}).get("enabled"))
         cfg["auto_google_cookie"] = auto_cookie
+
+        cookies = dict(cfg.get("default_cookies") or {})
+        incoming_cookies = data.get("cookies") or {}
+        for engine in ("ehentai", "google"):
+            new_cookie = str(incoming_cookies.get(engine) or "").strip()
+            if new_cookie:
+                cookies[engine] = new_cookie
+        cfg["default_cookies"] = cookies
 
     def _persist(self) -> Path:
         path = config_file_path()
