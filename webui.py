@@ -70,26 +70,36 @@ ADMIN_HTML = """<!DOCTYPE html>
 <title>搜图插件管理</title>
 <style>
 *{box-sizing:border-box}
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f5f7;color:#1c1e21;margin:0;padding:16px}
-.wrap{max-width:620px;margin:0 auto}
-h1{font-size:19px;margin:4px 0 12px}
-.card{background:#fff;border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-.card h2{font-size:14px;color:#5f6368;margin:0 0 10px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 0;border-top:1px solid #f0f1f3;font-size:14px}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#e8eeff 0,#f4f5f7 220px) no-repeat,#f4f5f7;color:#1c1e21;margin:0;padding:20px 16px 28px}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:20px;margin:4px 0 2px;letter-spacing:.01em}
+.sub{color:#6b7280;font-size:13px;margin-bottom:14px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;margin-bottom:12px;box-shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.05)}
+.card h2{font-size:13px;letter-spacing:.05em;color:#374151;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+.card h2::before{content:"";width:4px;height:14px;border-radius:2px;background:linear-gradient(180deg,#3b82f6,#2563eb)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #f0f1f3;font-size:14px}
 .row:first-of-type{border-top:none}
 .row label{flex:1}
-.row .hint{display:block;color:#8a8f98;font-size:12px;margin-top:2px}
-input[type=text],input[type=password],input[type=number]{width:210px;padding:7px 9px;border:1px solid #d8dbdf;border-radius:8px;font-size:14px}
+.row .hint{display:block;color:#8a8f98;font-size:12px;margin-top:2px;line-height:1.5}
+input[type=text],input[type=password],input[type=number]{width:210px;padding:8px 10px;border:1px solid #d8dbdf;border-radius:10px;font-size:14px;background:#fbfbfc;transition:border-color .15s,box-shadow .15s}
+input:focus,textarea:focus{outline:none;border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15);background:#fff}
 input[type=checkbox]{width:19px;height:19px;accent-color:#2563eb}
-textarea{width:100%;padding:8px;border:1px solid #d8dbdf;border-radius:8px;font-size:14px;min-height:56px}
-button{padding:10px 22px;border:0;border-radius:9px;background:#2563eb;color:#fff;font-size:15px;cursor:pointer}
+textarea{width:100%;padding:9px;border:1px solid #d8dbdf;border-radius:10px;font-size:14px;min-height:56px;background:#fbfbfc}
+button{padding:11px 26px;border:0;border-radius:11px;background:linear-gradient(180deg,#3b82f6,#2563eb);color:#fff;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(37,99,235,.35);transition:filter .15s}
+button:hover{filter:brightness(1.07)}
 .msg{margin-top:10px;font-size:13px;min-height:18px}
 .ok{color:#1a9e54}.bad{color:#e0483e}
-.top{display:flex;justify-content:space-between;align-items:center}
+.top{display:flex;justify-content:space-between;align-items:flex-start}
 a{color:#2563eb;text-decoration:none;font-size:13px}
+.t h3{font-size:13.5px;margin:16px 0 5px;color:#111827}
+.t h3:first-child{margin-top:2px}
+.t p,.t li{font-size:13.5px;line-height:1.7;color:#4b5563}
+.t ol,.t ul{padding-left:20px;margin:4px 0}
+.t code{background:#f3f4f6;padding:1px 6px;border-radius:6px;font-size:12.5px;color:#1f2937}
+.chip{display:inline-block;background:#eef2ff;color:#1d4ed8;border:1px solid #dbeafe;border-radius:999px;padding:2px 10px;font-size:12.5px;margin:2px 3px 2px 0}
 </style></head><body>
 <div class="wrap">
-<div class="top"><h1>搜图插件管理</h1><a href="/logout">退出登录</a></div>
+<div class="top"><div><h1>搜图插件管理</h1><div class="sub">astrbot_plugin_img_rev_searcher · 图形配置面板</div></div><a href="/logout">退出登录</a></div>
 
 <div class="card"><h2>通用</h2>
 <div class="row"><label>代理服务器地址<span class="hint">如 http://mihomo:7890，留空直连</span></label><input type="text" id="proxies"></div>
@@ -120,6 +130,36 @@ a{color:#2563eb;text-decoration:none;font-size:13px}
 
 <div class="card"><h2>Google Lens</h2>
 <div class="row"><label>自动获取 Cookie<span class="hint">需要容器外浏览器服务配合，一般关闭；手动填 Cookie 不受影响</span></label><input type="checkbox" id="auto_google_cookie_enabled"></div>
+</div>
+
+<div class="card t"><h2>使用教程</h2>
+<h3>怎么让机器人搜图</h3>
+<ol>
+<li><b>关键词流程</b>：在聊天里发一张图片，并带上触发词（如「搜图」）；机器人会问你用哪个引擎，回复引擎名或下面的字母即可。也可以先发引擎字母、再发图片，顺序反过来也行。</li>
+<li><b>自然语言流程</b>：直接对机器人说「帮我找一下这张图的出处」并附上图片，它会自己调用搜图工具（需在本页开启「启用 LLM 工具」）。</li>
+</ol>
+<p>引擎字母对照：</p>
+<p><span class="chip">s = SauceNAO</span><span class="chip">a = AnimeTrace</span><span class="chip">b1 = 百度</span><span class="chip">b2 = 必应</span><span class="chip">c = Copyseeker</span><span class="chip">e = E-Hentai</span><span class="chip">g = Google</span><span class="chip">t = TinEye</span></p>
+<h3>SauceNAO 的 API Key 怎么拿</h3>
+<ol>
+<li>打开 <code>saucenao.com</code> 注册并登录账号；</li>
+<li>进入账号的 API 页面（Account → API），复制那串 API Key；</li>
+<li>填到本页上方「SauceNAO 参数 → API Key」，保存即可。免费账号有每日搜索次数上限，搜动漫图优先用它。</li>
+</ol>
+<h3>E-Hentai 的 Cookie 怎么拿</h3>
+<ol>
+<li>电脑浏览器登录 <code>e-hentai.org</code>；</li>
+<li>按 <code>F12</code> 打开开发者工具 →「应用（Application）」→「Cookie」→ 选中 e-hentai.org；</li>
+<li>找到 <code>ipb_member_id</code>、<code>ipb_pass_hash</code>、<code>igneous</code> 三个值，按这个格式拼好填到本页「E-Hentai Cookie」：</li>
+</ol>
+<p><code>ipb_member_id=值1; ipb_pass_hash=值2; igneous=值3</code></p>
+<p>没有这组 Cookie 时 E-Hentai 只能搜到受限结果，ExHentai 则完全搜不了。Cookie 等于你的登录凭证，不要发给任何人；过期了重新复制一遍即可。</p>
+<h3>Google Cookie 说明</h3>
+<p>Google Lens 用的 Cookie 建议在浏览器无痕窗口里打开 google.com 后同样用 F12 复制整串，有效期约 1 天。本机当前已关闭 Google 引擎，这一栏可以先不填。</p>
+<h3>其他引擎为什么没有要填的</h3>
+<p>AnimeTrace、百度、必应、TinEye、Copyseeker 在本插件里都是免凭证调用的，不需要 Key 也不需要 Cookie，开开关就能用——不是漏做了，是它们本来就没有。</p>
+<h3>改完记得</h3>
+<p>在本页点「保存设置」只是把配置写进文件，还要去 AstrBot 面板对本插件点一次「重载」，新设置才会生效。</p>
 </div>
 
 <button id="save">保存设置</button>
