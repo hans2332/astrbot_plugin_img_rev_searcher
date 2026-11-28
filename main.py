@@ -225,6 +225,21 @@ class ImgRevSearcherPlugin(Star):
         self.client = httpx.AsyncClient()
         self.user_states = {}
         self.cleanup_task = asyncio.create_task(self.cleanup_loop())
+        self._load_runtime_config()
+        self.state_handlers = {
+            "waiting_text_confirm": self._handle_waiting_text_confirm,
+            "waiting_engine": self._handle_waiting_engine,
+            "waiting_both": self._handle_waiting_both,
+            "waiting_image": self._handle_waiting_image,
+        }
+        self.webui = None
+        web_admin_cfg = config.get("web_admin", {}) or {}
+        if web_admin_cfg.get("enabled"):
+            asyncio.create_task(self._start_webui(web_admin_cfg))
+
+    def _load_runtime_config(self) -> None:
+        """从当前插件配置加载运行参数并重建搜索模型。"""
+        config = self.config
         available_apis_config = config.get("available_apis", {})
         self.available_engines = [e for e in ALL_ENGINES if available_apis_config.get(e, True)]
         timeout_settings = config.get("timeout_settings", {})
@@ -252,16 +267,6 @@ class ImgRevSearcherPlugin(Star):
             default_cookies=config.get("default_cookies", {}),
             auto_google_config=config.get("auto_google_cookie", {})
         )
-        self.state_handlers = {
-            "waiting_text_confirm": self._handle_waiting_text_confirm,
-            "waiting_engine": self._handle_waiting_engine,
-            "waiting_both": self._handle_waiting_both,
-            "waiting_image": self._handle_waiting_image,
-        }
-        self.webui = None
-        web_admin_cfg = config.get("web_admin", {}) or {}
-        if web_admin_cfg.get("enabled"):
-            asyncio.create_task(self._start_webui(web_admin_cfg))
 
     async def _start_webui(self, web_admin_cfg: dict):
         """异步启动图形管理界面（失败不影响插件本体）。"""
@@ -537,7 +542,8 @@ class ImgRevSearcherPlugin(Star):
             出错时生成错误提示图片
         """
         file_bytes = img_buffer.getvalue()
-        result_text = await self.search_model.search(api=engine, file=file_bytes)
+        search_model = self.search_model
+        result_text = await search_model.search(api=engine, file=file_bytes)
         if result_text is None:
             yield event.plain_result("未找到相关结果")
             return
@@ -546,9 +552,9 @@ class ImgRevSearcherPlugin(Star):
         def process_image():
             try:
                 source_image = Image.open(img_buffer)
-                result_img = self.search_model.draw_results(engine, result_text, source_image)
+                result_img = search_model.draw_results(engine, result_text, source_image)
             except Exception as e:
-                result_img = self.search_model.draw_error(engine, str(e))
+                result_img = search_model.draw_error(engine, str(e))
             output = io.BytesIO()
             result_img.save(output, format="JPEG", quality=85)
             output.seek(0)
@@ -741,6 +747,43 @@ class ImgRevSearcherPlugin(Star):
         if state_key in self.user_states:
             del self.user_states[state_key]
 
+    async def _search_with_session_engine(self, event, state, state_key, img_buffer, *, selected_now=False):
+        """
+        使用会话中的引擎搜索，已关闭时保留图片并等待重新选择
+
+        参数:
+            event: 消息事件
+            state: 用户状态
+            state_key: 会话与用户组成的状态键
+            img_buffer: 待搜索的图片
+            selected_now: 引擎是否在当前消息中选定并已校验
+
+        返回:
+            yield 搜索结果或重新选择引擎的提示
+
+        异常:
+            搜索失败时记录异常并提示用户重试
+        """
+        engine = state["engine"]
+        if not selected_now and engine not in self.available_engines:
+            state.update(step="waiting_engine", engine=None, preloaded_img=img_buffer, timestamp=time.time())
+            state.pop("invalid_attempts", None)
+            if not self.available_engines:
+                yield event.plain_result("当前没有可用的搜索引擎")
+                return
+            yield event.plain_result(f"引擎 {_format_engine_name(engine)} 已关闭，请重新选择已启用的引擎")
+            async for result in self._send_engine_prompt(event, state):
+                yield result
+            return
+
+        self._clear_waiting_states_before_search(state_key)
+        try:
+            async for result in self._perform_search(event, engine, img_buffer):
+                yield result
+        except Exception:
+            logger.exception("搜索失败，引擎：%s", engine)
+            yield event.plain_result("搜索失败，请重试")
+
     async def _handle_waiting_text_confirm(self, event: AstrMessageEvent, state: dict, state_key: str):
         """
         等待用户是否主动获取文本格式结果
@@ -798,6 +841,10 @@ class ImgRevSearcherPlugin(Star):
         异常:
             输入错误会触发二次确认，超两次重试直接取消
         """
+        if not self.available_engines:
+            yield event.plain_result("当前没有可用的搜索引擎")
+            event.stop_event()
+            return
         example_engine = _format_engine_name(self.available_engines[0])
         message_text = get_message_text(event.message_obj)
         if not message_text:
@@ -866,10 +913,12 @@ class ImgRevSearcherPlugin(Star):
         message_text = get_message_text(event.message_obj)
         img_urls = get_img_urls(event.message_obj)
         updated = False
+        selected_now = False
         if message_text and not state.get('engine'):
             actual_engine = self._get_engine_by_name(message_text)
             if actual_engine in self.available_engines:
                 state["engine"] = actual_engine
+                selected_now = True
                 updated = True
             elif actual_engine in ALL_ENGINES:
                 yield event.plain_result(
@@ -905,13 +954,10 @@ class ImgRevSearcherPlugin(Star):
             state["preloaded_img"] = img_buffer
             updated = True
         if state.get("engine") and state.get("preloaded_img"):
-            self._clear_waiting_states_before_search(state_key)
-            try:
-                async for result in self._perform_search(event, state["engine"], state["preloaded_img"]):
-                    yield result
-            except Exception:
-                logger.exception("搜索失败，引擎：%s", state["engine"])
-                yield event.plain_result("搜索失败，请重试")
+            async for result in self._search_with_session_engine(
+                event, state, state_key, state["preloaded_img"], selected_now=selected_now
+            ):
+                yield result
             event.stop_event()
             return
         if updated:
@@ -952,13 +998,8 @@ class ImgRevSearcherPlugin(Star):
         elif is_image_url(message_text):
             img_buffer = await self._download_img(message_text)
         if img_buffer:
-            self._clear_waiting_states_before_search(state_key)
-            try:
-                async for result in self._perform_search(event, state["engine"], img_buffer):
-                    yield result
-            except Exception:
-                logger.exception("搜索失败，引擎：%s", state["engine"])
-                yield event.plain_result("搜索失败，请重试")
+            async for result in self._search_with_session_engine(event, state, state_key, img_buffer):
+                yield result
             event.stop_event()
         else:
             yield event.plain_result("请发送一张图片或图片链接")

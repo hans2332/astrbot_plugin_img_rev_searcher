@@ -24,14 +24,14 @@
       "enabled": {
         "description": "启用 WebUI",
         "type": "bool",
-        "hint": "开启后插件内嵌一个参数表单页，可在浏览器里改配置（保存后需重载插件生效）",
+        "hint": "开启后可在浏览器里修改常用配置，保存后立即生效",
         "default": false
       },
       "host": {
         "description": "WebUI 监听地址",
         "type": "string",
-        "hint": "默认 0.0.0.0；配合 Tailscale 转发使用",
-        "default": "0.0.0.0"
+        "hint": "仅本机访问；需要局域网/Tailscale 访问时改为 0.0.0.0",
+        "default": "127.0.0.1"
       },
       "port": {
         "description": "WebUI 监听端口",

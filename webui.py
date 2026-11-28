@@ -2,11 +2,11 @@
 
 fork 新增模块。仿照 astrbot_plugin_proactive_chat 的 web_admin 模式：
 插件进程内嵌一个 aiohttp 服务，提供带密码登录的参数表单页，
-可修改常用配置并写回插件配置文件（保存后需在 AstrBot 面板重载插件生效）。
+可修改常用配置，保存后立即生效。
 
 配置（_conf_schema.json 的 web_admin 分组）：
     enabled: 是否启用（默认关）
-    host:    监听地址（默认 0.0.0.0）
+    host:    监听地址（默认 127.0.0.1）
     port:    监听端口（默认 4102）
     password: 登录密码（为空时拒绝启动，避免裸奔）
 """
@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -33,6 +34,9 @@ except ImportError:  # pragma: no cover - 独立测试时作为顶层模块导�
     from constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
 
 CONFIG_FILENAME = "astrbot_plugin_img_rev_searcher_config.json"
+LOGIN_FAILURE_WINDOW = 10 * 60
+LOGIN_FAILURE_LIMIT = 5
+SESSION_MAX_AGE = 7 * 24 * 3600
 
 
 def config_file_path() -> Path:
@@ -81,6 +85,8 @@ h1{font-size:20px;margin:4px 0 2px;letter-spacing:.01em}
 .row:first-of-type{border-top:none}
 .row label{flex:1}
 .row .hint{display:block;color:#8a8f98;font-size:12px;margin-top:2px;line-height:1.5}
+.engine-controls{display:flex;align-items:center;gap:8px}
+.engine-controls input[type=text]{width:min(150px,32vw)}
 input[type=text],input[type=password],input[type=number]{width:210px;padding:8px 10px;border:1px solid #d8dbdf;border-radius:10px;font-size:14px;background:#fbfbfc;transition:border-color .15s,box-shadow .15s}
 input:focus,textarea:focus{outline:none;border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15);background:#fff}
 input[type=checkbox]{width:19px;height:19px;accent-color:#2563eb}
@@ -135,11 +141,11 @@ a{color:#2563eb;text-decoration:none;font-size:13px}
 <div class="card t"><h2>使用教程</h2>
 <h3>怎么让机器人搜图</h3>
 <ol>
-<li><b>关键词流程</b>：在聊天里发一张图片，并带上触发词（如「搜图」）；机器人会问你用哪个引擎，回复引擎名或下面的字母即可。也可以先发引擎字母、再发图片，顺序反过来也行。</li>
+<li><b>关键词流程</b>：在聊天里发一张图片，并带上触发词<span id="trigger_tip"></span>；机器人会问你用哪个引擎，回复引擎 ID 或下面的别名即可。也可以先发引擎别名、再发图片，顺序反过来也行。</li>
 <li><b>自然语言流程</b>：直接对机器人说「帮我找一下这张图的出处」并附上图片，它会自己调用搜图工具（需在本页开启「启用 LLM 工具」）。</li>
 </ol>
-<p>引擎字母对照：</p>
-<p><span class="chip">s = SauceNAO</span><span class="chip">a = AnimeTrace</span><span class="chip">b1 = 百度</span><span class="chip">b2 = 必应</span><span class="chip">c = Copyseeker</span><span class="chip">e = E-Hentai</span><span class="chip">g = Google</span><span class="chip">t = TinEye</span></p>
+<p>引擎别名对照：</p>
+<p id="engine_aliases"></p>
 <h3>SauceNAO 的 API Key 怎么拿</h3>
 <ol>
 <li>打开 <code>saucenao.com</code> 注册并登录账号；</li>
@@ -155,32 +161,61 @@ a{color:#2563eb;text-decoration:none;font-size:13px}
 <p><code>ipb_member_id=值1; ipb_pass_hash=值2; igneous=值3</code></p>
 <p>没有这组 Cookie 时 E-Hentai 只能搜到受限结果，ExHentai 则完全搜不了。Cookie 等于你的登录凭证，不要发给任何人；过期了重新复制一遍即可。</p>
 <h3>Google Cookie 说明</h3>
-<p>Google Lens 用的 Cookie 建议在浏览器无痕窗口里打开 google.com 后同样用 F12 复制整串，有效期约 1 天。本机当前已关闭 Google 引擎，这一栏可以先不填。</p>
+<p>Google Lens 用的 Cookie 建议在浏览器无痕窗口里打开 google.com 后同样用 F12 复制整串，有效期约 1 天。<span id="google_tip"></span></p>
 <h3>其他引擎为什么没有要填的</h3>
 <p>AnimeTrace、百度、必应、TinEye、Copyseeker 在本插件里都是免凭证调用的，不需要 Key 也不需要 Cookie，开开关就能用——不是漏做了，是它们本来就没有。</p>
 <h3>改完记得</h3>
-<p>在本页点「保存设置」只是把配置写进文件，还要去 AstrBot 面板对本插件点一次「重载」，新设置才会生效。</p>
+<p>在本页点「保存设置」，新设置会立即生效。</p>
 </div>
 
 <button id="save">保存设置</button>
 <div class="msg" id="msg"></div>
-<div style="color:#8a8f98;font-size:12px;margin-top:14px">保存后写入插件配置文件，请到 AstrBot 面板对本插件点一次「重载」使设置生效。</div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const ENGINE_NAMES = __ENGINES__;
+const ENGINE_META = __ENGINES_META__;
+const ENGINE_NAMES = Object.keys(ENGINE_META);
 let keySet = false;
 function buildEngines(){
   const box = $("engines");
   ENGINE_NAMES.forEach(name => {
+    const meta = ENGINE_META[name];
     const row = document.createElement("div"); row.className = "row";
-    const lab = document.createElement("label"); lab.textContent = name;
+    const lab = document.createElement("label"); lab.htmlFor = "alias_" + name; lab.textContent = meta.label;
+    const desc = document.createElement("span"); desc.className = "hint"; desc.textContent = meta.desc;
+    lab.appendChild(desc);
+    [["anime", "二次元"], ["cn_direct", "大陆直连"], ["need_key", "需 Key"]].forEach(([type, text]) => {
+      if(!meta[type]) return;
+      const tag = document.createElement("span"); tag.className = "chip"; tag.textContent = text;
+      lab.appendChild(tag);
+    });
+    const controls = document.createElement("div"); controls.className = "engine-controls";
+    const alias = document.createElement("input"); alias.type = "text"; alias.id = "alias_" + name;
+    alias.placeholder = "留空使用引擎 ID";
+    alias.setAttribute("aria-label", meta.label + " 的别名");
     const cb = document.createElement("input"); cb.type = "checkbox"; cb.id = "engine_" + name;
-    row.appendChild(lab); row.appendChild(cb); box.appendChild(row);
+    cb.setAttribute("aria-label", "启用 " + meta.label);
+    controls.appendChild(alias); controls.appendChild(cb);
+    row.appendChild(lab); row.appendChild(controls); box.appendChild(row);
   });
 }
+function renderTutorial(config){
+  const triggers = config.keyword.trigger_keywords;
+  $("trigger_tip").textContent = triggers.length ? "（如" + triggers.map(word => "「" + word + "」").join("、") + "）" : "（当前未配置）";
+  const aliases = $("engine_aliases");
+  aliases.replaceChildren();
+  ENGINE_NAMES.forEach(name => {
+    const alias = (config.keyword.engine_keywords[name] || "").trim();
+    if(!alias || !config.available_apis[name]) return;
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = alias + " = " + ENGINE_META[name].label;
+    aliases.appendChild(chip);
+  });
+  if(!aliases.childElementCount) aliases.textContent = "当前没有可用的引擎别名。";
+  $("google_tip").textContent = config.available_apis.google ? "" : "当前已关闭 Google 引擎，这一栏可以先不填。";
+}
 async function load(){
-  buildEngines();
   const r = await fetch("/api/config");
   if(!r.ok){ location.href = "/"; return; }
   const c = await r.json();
@@ -189,7 +224,10 @@ async function load(){
   $("enable_llm_tool").checked = c.enable_llm_tool !== false;
   $("search_params_timeout").value = c.timeout_settings.search_params_timeout;
   $("text_confirm_timeout").value = c.timeout_settings.text_confirm_timeout;
-  ENGINE_NAMES.forEach(n => { $("engine_" + n).checked = c.available_apis[n] !== false; });
+  ENGINE_NAMES.forEach(n => {
+    $("engine_" + n).checked = c.available_apis[n] !== false;
+    $("alias_" + n).value = c.keyword.engine_keywords[n] || "";
+  });
   $("trigger_keywords").value = (c.keyword.trigger_keywords || []).join("\\n");
   keySet = !!c.saucenao.key_set;
   $("key_state").textContent = keySet ? "当前已设置，留空表示不修改" : "当前未设置";
@@ -199,6 +237,7 @@ async function load(){
   $("auto_google_cookie_enabled").checked = !!c.auto_google_cookie.enabled;
   $("ehentai_cookie_state").textContent = c.cookies.ehentai_set ? "当前已设置，留空表示不修改" : "当前未设置";
   $("google_cookie_state").textContent = c.cookies.google_set ? "当前已设置，留空表示不修改" : "当前未设置";
+  renderTutorial(c);
 }
 $("save").onclick = async () => {
   const body = {
@@ -210,7 +249,10 @@ $("save").onclick = async () => {
       text_confirm_timeout: parseInt($("text_confirm_timeout").value, 10)
     },
     available_apis: {},
-    keyword: { trigger_keywords: $("trigger_keywords").value.split("\\n").map(s => s.trim()).filter(Boolean) },
+    keyword: {
+      trigger_keywords: $("trigger_keywords").value.split("\\n").map(s => s.trim()).filter(Boolean),
+      engine_keywords: {}
+    },
     saucenao: {
       api_key: $("saucenao_api_key").value,
       hide: parseInt($("saucenao_hide").value, 10),
@@ -223,13 +265,17 @@ $("save").onclick = async () => {
       google: $("google_cookie").value
     }
   };
-  ENGINE_NAMES.forEach(n => { body.available_apis[n] = $("engine_" + n).checked; });
+  ENGINE_NAMES.forEach(n => {
+    body.available_apis[n] = $("engine_" + n).checked;
+    body.keyword.engine_keywords[n] = $("alias_" + n).value;
+  });
   const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const d = await r.json().catch(() => ({}));
   const msg = $("msg");
   if(r.ok){ msg.className = "msg ok"; msg.textContent = d.message || "已保存"; $("saucenao_api_key").value = ""; $("ehentai_cookie").value = ""; $("google_cookie").value = ""; load(); }
   else { msg.className = "msg bad"; msg.textContent = d.error || ("保存失败（" + r.status + "）"); }
 };
+buildEngines();
 load();
 </script>
 </body></html>"""
@@ -240,26 +286,38 @@ class PluginWebUI:
 
     def __init__(self, plugin, web_admin_cfg: dict):
         self.plugin = plugin
-        self.host = str(web_admin_cfg.get("host") or "0.0.0.0")
+        # 显式配置的空值仍沿用旧版行为，仅缺少 host 时使用新默认值。
+        self.host = str(web_admin_cfg.get("host", "127.0.0.1") or "0.0.0.0")
         self.port = int(web_admin_cfg.get("port") or 4102)
         self.password = str(web_admin_cfg.get("password") or "")
-        self._tokens = set()
+        self._tokens = {}  # token -> 过期时间
+        self._fail = {}  # IP -> (失败次数, 首次失败时间)
         self._runner = None
         self._site = None
 
     # ---------- 基础 ----------
     @property
     def config(self) -> dict:
-        return getattr(self.plugin, "config", {}) or {}
+        config = getattr(self.plugin, "config", None)
+        return config if config is not None else {}
 
     def _authed(self, request) -> bool:
         token = request.cookies.get("irs_admin", "")
-        return bool(token) and token in self._tokens
+        expires_at = self._tokens.get(token)
+        if expires_at is None:
+            return False
+        if expires_at <= time.monotonic():
+            self._tokens.pop(token, None)
+            return False
+        return True
 
     def _public_config(self) -> dict:
         cfg = self.config
         sn = ((cfg.get("default_params") or {}).get("saucenao") or {})
         key = str(sn.get("api_key") or "")
+        keyword = cfg.get("keyword") or {}
+        aliases = keyword.get("engine_keywords") or {}
+        triggers = getattr(self.plugin, "trigger_keywords", keyword.get("trigger_keywords") or DEFAULT_TRIGGER_KEYWORDS)
         return {
             "proxies": cfg.get("proxies") or "",
             "auto_send_text_results": bool(cfg.get("auto_send_text_results", False)),
@@ -269,7 +327,10 @@ class PluginWebUI:
                 "text_confirm_timeout": (cfg.get("timeout_settings") or {}).get("text_confirm_timeout", 30),
             },
             "available_apis": {e: bool((cfg.get("available_apis") or {}).get(e, True)) for e in ALL_ENGINES},
-            "keyword": {"trigger_keywords": list((cfg.get("keyword") or {}).get("trigger_keywords") or DEFAULT_TRIGGER_KEYWORDS)},
+            "keyword": {
+                "trigger_keywords": list(triggers),
+                "engine_keywords": {engine: aliases.get(engine) or "" for engine in ALL_ENGINES},
+            },
             "saucenao": {
                 "key_set": bool(key),
                 "hide": sn.get("hide", 3),
@@ -284,7 +345,11 @@ class PluginWebUI:
         }
 
     def _apply_update(self, data: dict) -> None:
-        cfg = self.config
+        cfg = dict(self.config)
+
+        for field in ("timeout_settings", "available_apis", "keyword", "saucenao", "auto_google_cookie", "cookies"):
+            if data.get(field) is not None and not isinstance(data[field], dict):
+                raise ValueError(f"{field} 必须是对象")
 
         def as_int(value, lo, hi, field):
             try:
@@ -313,11 +378,42 @@ class PluginWebUI:
         cfg["available_apis"] = apis
 
         keyword = dict(cfg.get("keyword") or {})
-        incoming_kw = ((data.get("keyword") or {}).get("trigger_keywords")) or []
+        incoming_keyword = data.get("keyword") or {}
+        incoming_kw = incoming_keyword.get("trigger_keywords") or []
+        if not isinstance(incoming_kw, list):
+            raise ValueError("触发关键词必须是列表")
         words = [str(w).strip() for w in incoming_kw if str(w).strip()]
         if not words:
             raise ValueError("触发关键词至少保留一个")
         keyword["trigger_keywords"] = words
+        if "engine_keywords" in incoming_keyword:
+            incoming_aliases = incoming_keyword["engine_keywords"]
+            if not isinstance(incoming_aliases, dict):
+                raise ValueError("引擎别名必须按引擎 ID 配置")
+            if any(engine not in ALL_ENGINES for engine in incoming_aliases):
+                raise ValueError("引擎别名包含未知的引擎 ID")
+            aliases = dict(keyword.get("engine_keywords") or {})
+            aliases.update(incoming_aliases)
+            engine_labels = {meta["label"].lower(): engine for engine, meta in ENGINES.items()}
+            used_aliases = set()
+            for engine in ALL_ENGINES:
+                alias = aliases.get(engine)
+                if alias is None or alias == "":
+                    continue
+                if not isinstance(alias, str):
+                    raise ValueError(f"{engine} 的别名必须是文本")
+                if any(character.isspace() for character in alias):
+                    raise ValueError(f"{engine} 的别名不能含空格")
+                normalized = alias.lower()
+                if (
+                    (normalized in ALL_ENGINES and normalized != engine)
+                    or engine_labels.get(normalized, engine) != engine
+                ):
+                    raise ValueError(f"{engine} 的别名不能与其他引擎名称或 ID 冲突")
+                if normalized in used_aliases:
+                    raise ValueError("引擎别名不能重复")
+                used_aliases.add(normalized)
+            keyword["engine_keywords"] = aliases
         cfg["keyword"] = keyword
 
         default_params = dict(cfg.get("default_params") or {})
@@ -343,8 +439,13 @@ class PluginWebUI:
             if new_cookie:
                 cookies[engine] = new_cookie
         cfg["default_cookies"] = cookies
+        self.config.update(cfg)
 
-    def _persist(self) -> Path:
+    def _persist(self) -> None:
+        save_config = getattr(self.config, "save_config", None)
+        if callable(save_config):
+            save_config()
+            return
         path = config_file_path()
         if not path.parent.exists():
             raise FileNotFoundError(f"配置目录不存在：{path.parent}")
@@ -352,31 +453,45 @@ class PluginWebUI:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.config, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
-        return path
 
     # ---------- 路由 ----------
     async def handle_index(self, request):
         if not self._authed(request):
             return web.Response(text=LOGIN_HTML.replace("__ERR__", ""), content_type="text/html")
-        html = ADMIN_HTML.replace("__ENGINES__", json.dumps(ALL_ENGINES))
+        html = ADMIN_HTML.replace("__ENGINES_META__", json.dumps(ENGINES, ensure_ascii=False))
         return web.Response(text=html, content_type="text/html")
 
     async def handle_login(self, request):
         form = await request.post()
+        now = time.monotonic()
+        ip = request.remote
+        self._fail = {
+            address: failure for address, failure in self._fail.items()
+            if now - failure[1] < LOGIN_FAILURE_WINDOW
+        }
+        count, first_ts = self._fail.get(ip, (0, now))
+        if count >= LOGIN_FAILURE_LIMIT:
+            return web.Response(text=LOGIN_HTML.replace("__ERR__", "尝试过多，请稍后再试"), content_type="text/html", status=429)
+
         given = str(form.get("password") or "")
         digest = hashlib.sha256(given.encode("utf-8")).hexdigest()
         expected = hashlib.sha256(self.password.encode("utf-8")).hexdigest()
         if not hmac.compare_digest(digest, expected):
-            return web.Response(text=LOGIN_HTML.replace("__ERR__", "密码不正确"), content_type="text/html", status=401)
+            count += 1
+            self._fail[ip] = (count, first_ts)
+            blocked = count >= LOGIN_FAILURE_LIMIT
+            error = "尝试过多，请稍后再试" if blocked else "密码不正确"
+            return web.Response(text=LOGIN_HTML.replace("__ERR__", error), content_type="text/html", status=429 if blocked else 401)
         token = secrets.token_hex(24)
-        self._tokens.add(token)
+        self._tokens = {key: expires for key, expires in self._tokens.items() if expires > now}
+        self._tokens[token] = now + SESSION_MAX_AGE
         resp = web.HTTPFound("/")
-        resp.set_cookie("irs_admin", token, httponly=True, max_age=7 * 24 * 3600)
+        resp.set_cookie("irs_admin", token, httponly=True, samesite="Strict", max_age=SESSION_MAX_AGE)
         return resp
 
     async def handle_logout(self, request):
         token = request.cookies.get("irs_admin", "")
-        self._tokens.discard(token)
+        self._tokens.pop(token, None)
         resp = web.HTTPFound("/")
         resp.del_cookie("irs_admin")
         return resp
@@ -389,19 +504,33 @@ class PluginWebUI:
     async def handle_post_config(self, request):
         if not self._authed(request):
             return web.json_response({"error": "未登录"}, status=401)
+        if request.content_type != "application/json":
+            return web.json_response({"error": "Content-Type 必须为 application/json"}, status=415)
         try:
             data = await request.json()
         except Exception:
             return web.json_response({"error": "请求体不是合法 JSON"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "请求体必须是 JSON 对象"}, status=400)
+        cfg = self.config
+        previous = dict(cfg)
         try:
             self._apply_update(data)
-            self._persist()
         except ValueError as e:
             return web.json_response({"error": str(e)}, status=400)
+        try:
+            self._persist()
         except Exception as e:
+            cfg.clear()
+            cfg.update(previous)
             logger.error(f"[img_rev_searcher webui] 保存配置失败: {e}")
-            return web.json_response({"error": f"写入配置文件失败：{e}"}, status=500)
-        return web.json_response({"message": "已保存到配置文件，请在 AstrBot 面板重载本插件使设置生效。"})
+            return web.json_response({"error": "写入配置文件失败"}, status=500)
+        try:
+            self.plugin._load_runtime_config()
+        except Exception:
+            logger.exception("[img_rev_searcher webui] 更新运行参数失败")
+            return web.json_response({"error": "配置已保存，更新运行参数失败"}, status=500)
+        return web.json_response({"message": "已保存并立即生效"})
 
     # ---------- 生命周期 ----------
     async def start(self):
