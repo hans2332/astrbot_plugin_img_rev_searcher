@@ -13,13 +13,16 @@ fork 新增模块。仿照 astrbot_plugin_proactive_chat 的 web_admin 模式：
 import asyncio
 import hashlib
 import hmac
+import io
 import json
 import os
+import re
 import secrets
 import time
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
+from PIL import Image
 
 try:
     from astrbot.api import logger
@@ -37,6 +40,14 @@ CONFIG_FILENAME = "astrbot_plugin_img_rev_searcher_config.json"
 LOGIN_FAILURE_WINDOW = 10 * 60
 LOGIN_FAILURE_LIMIT = 5
 SESSION_MAX_AGE = 7 * 24 * 3600
+TEST_UPLOAD_LIMIT = 20 * 1024 * 1024
+TEST_ENGINE_TIMEOUT = 25
+TEST_TITLE_LIMIT = 80
+TEST_TITLE_PATTERN = re.compile(r"^(?:标题|作品名)\s*[:：]\s*(.+)$")
+TEST_TITLE_LINK = re.compile(
+    r"[a-z][a-z0-9+.-]*://|//\S|\b(?:data|javascript|mailto):|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b",
+    re.IGNORECASE,
+)
 
 
 def config_file_path() -> Path:
@@ -49,110 +60,465 @@ def config_file_path() -> Path:
     return data_dir / "config" / CONFIG_FILENAME
 
 
+def summarize_test_result(result: str, private_values: set[str]) -> str:
+    """取首条结果的标题，排除链接和凭证。"""
+    first_result = False
+    for line in result.splitlines():
+        line = line.strip()
+        if line.startswith("结果 #"):
+            if first_result:
+                break
+            first_result = True
+        elif first_result and line == "-" * 50:
+            break
+        match = TEST_TITLE_PATTERN.match(line)
+        if match:
+            title = " ".join(match.group(1).split())
+            if title and title.lower() != "none" and not TEST_TITLE_LINK.search(title) and not any(
+                value in title for value in private_values
+            ):
+                return title if len(title) <= TEST_TITLE_LIMIT else f"{title[:TEST_TITLE_LIMIT - 1]}…"
+            break
+    return "已返回匹配结果"
+
+
+DARK_TOKENS = """
+  color-scheme: dark;
+  --bg: #141321;
+  --card: #201e2e;
+  --text: #f4f1fc;
+  --muted: #b9b3cb;
+  --border: #3a354e;
+  --primary: #b9a1ff;
+  --primary-solid: #7654d4;
+  --primary-soft: #302545;
+  --ok: #77d6aa;
+  --bad: #ff9ba7;
+  --input: #1a1828;
+  --glow: #29213e;
+  --switch-off: #6b637d;
+  --shadow: 0 16px 44px #0003;
+"""
+
+THEME_CSS = """
+:root {
+  color-scheme: light;
+  --bg: #f6f4fa;
+  --card: #fff;
+  --text: #231b35;
+  --muted: #625a74;
+  --border: #e5dfef;
+  --primary: #6140ba;
+  --primary-solid: #6442bf;
+  --primary-soft: #eee8fb;
+  --ok: #13734b;
+  --bad: #b02742;
+  --input: #fbfafd;
+  --glow: #eae2fc;
+  --switch-off: #867c98;
+  --shadow: 0 16px 44px #3823640d;
+}
+:root[data-theme="dark"] { __DARK_TOKENS__ }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { __DARK_TOKENS__ }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0;
+  background: radial-gradient(ellipse at top left, var(--glow), transparent 38rem), var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+}
+h1, h2 { line-height: 1.2; letter-spacing: -.02em }
+a { color: var(--primary); text-decoration: none }
+a:hover { text-decoration: underline }
+button, input, textarea { font: inherit }
+button {
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 9px 15px;
+  background: var(--primary-solid);
+  color: #fff;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { filter: brightness(1.1) }
+button:disabled { cursor: default; opacity: .55 }
+button.secondary { background: var(--card); color: var(--primary); border-color: var(--border) }
+.icon-button {
+  display: grid;
+  place-items: center;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 6px;
+  font-size: 18px;
+}
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px }
+input:not([type=checkbox]), textarea {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: var(--input);
+  color: var(--text);
+}
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1 }
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 13px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.brand-mark svg { width: 24px; height: 24px }
+.card {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 22px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.hint, .sub { color: var(--muted); font-size: 13px }
+.ok { color: var(--ok) }
+.bad { color: var(--bad) }
+""".replace("__DARK_TOKENS__", DARK_TOKENS)
+
+THEME_SCRIPT = """
+(() => {
+  const root = document.documentElement;
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  const key = "irs-theme";
+  try {
+    const stored = localStorage.getItem(key);
+    if(stored === "light" || stored === "dark") root.dataset.theme = stored;
+  } catch {}
+  document.addEventListener("DOMContentLoaded", () => {
+    const toggle = document.getElementById("theme_toggle");
+    const isDark = () => (root.dataset.theme || (system.matches ? "dark" : "light")) === "dark";
+    const updateToggle = () => {
+      const label = isDark() ? "切换为浅色模式" : "切换为深色模式";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+    };
+    toggle.addEventListener("click", () => {
+      const theme = isDark() ? "light" : "dark";
+      root.dataset.theme = theme;
+      try { localStorage.setItem(key, theme); } catch {}
+      updateToggle();
+    });
+    system.addEventListener("change", updateToggle);
+    updateToggle();
+  });
+})();
+"""
+
+BRAND_ICON = """<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="5.75"/><path d="m15 15 4.5 4.5M8.2 10.5h4.6m-2.3-2.3v4.6"/></svg></span>"""
+THEME_BUTTON = """<button type="button" class="secondary icon-button" id="theme_toggle" aria-label="切换配色">🌓</button>"""
+
+
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>搜图插件管理 · 登录</title>
+<script>__THEME_SCRIPT__</script>
 <style>
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f5f7;color:#1c1e21;display:flex;justify-content:center;padding-top:12vh;margin:0}
-.card{background:#fff;border-radius:14px;padding:24px;box-shadow:0 1px 3px rgba(0,0,0,.08);width:300px}
-h1{font-size:17px;margin:0 0 14px}
-input{width:100%;box-sizing:border-box;padding:9px;border:1px solid #d8dbdf;border-radius:8px;font-size:14px}
-button{width:100%;margin-top:12px;padding:9px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-size:14px;cursor:pointer}
-.err{color:#e0483e;font-size:13px;margin-top:10px;min-height:16px}
+__THEME_CSS__
+body { display: grid; place-items: center; min-height: 100vh; padding: 76px 16px 35px }
+.login-theme { position: absolute; top: 18px; right: 18px }
+.login-card { width: min(100%, 410px); padding: clamp(22px, 6vw, 34px) }
+.login-card .brand-mark { width: 50px; height: 50px; margin-bottom: 14px }
+.login-card h1 { margin: 0 0 6px; font-size: 25px }
+.login-card .sub { margin: 0 0 22px; overflow-wrap: anywhere }
+.login-card label { display: block; margin-bottom: 6px; font-weight: 650 }
+.password-field { display: flex; gap: 7px; margin-bottom: 15px }
+.password-field input { flex: 1 }
+.password-field button { flex: none }
+.login-submit { width: 100% }
+.login-card .err { color: var(--bad); margin: 12px 0 0 }
+.login-card .err:empty { display: none }
+.login-card:has(.err:not(:empty)) { animation: login-shake .26s ease-out }
+@keyframes login-shake {
+  25% { transform: translateX(-4px) }
+  50% { transform: translateX(4px) }
+  75% { transform: translateX(-2px) }
+}
+@media (prefers-reduced-motion: reduce) { .login-card:has(.err:not(:empty)) { animation: none } }
 </style></head><body>
-<div class="card"><h1>搜图插件管理</h1>
-<form method="post" action="/login">
-<input type="password" name="password" placeholder="管理密码" autofocus>
-<button type="submit">登录</button>
-<div class="err">__ERR__</div>
-</form></div></body></html>"""
+<div class="login-theme">__THEME_BUTTON__</div>
+<main class="card login-card">
+  __BRAND_ICON__
+  <h1>搜图插件管理</h1>
+  <p class="sub">astrbot_plugin_img_rev_searcher</p>
+  <form method="post" action="/login">
+    <label for="login_password">管理密码</label>
+    <div class="password-field">
+      <input type="password" id="login_password" name="password" autocomplete="current-password" autofocus>
+      <button class="secondary" id="show_password" type="button" aria-controls="login_password">显示密码</button>
+    </div>
+    <button class="login-submit" type="submit">登录</button>
+    <p class="err" role="alert">__ERR__</p>
+  </form>
+</main>
+<script>
+const password = document.getElementById("login_password");
+const showPassword = document.getElementById("show_password");
+showPassword.addEventListener("click", () => {
+  const show = password.type === "password";
+  password.type = show ? "text" : "password";
+  showPassword.textContent = show ? "隐藏密码" : "显示密码";
+});
+</script>
+</body></html>""".replace(
+    "__THEME_CSS__", THEME_CSS
+).replace("__THEME_SCRIPT__", THEME_SCRIPT).replace(
+    "__BRAND_ICON__", BRAND_ICON
+).replace("__THEME_BUTTON__", THEME_BUTTON)
+
 
 ADMIN_HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>搜图插件管理</title>
+<script>__THEME_SCRIPT__</script>
 <style>
-*{box-sizing:border-box}
-body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:linear-gradient(180deg,#e8eeff 0,#f4f5f7 220px) no-repeat,#f4f5f7;color:#1c1e21;margin:0;padding:20px 16px 28px}
-.wrap{max-width:640px;margin:0 auto}
-h1{font-size:20px;margin:4px 0 2px;letter-spacing:.01em}
-.sub{color:#6b7280;font-size:13px;margin-bottom:14px}
-.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;margin-bottom:12px;box-shadow:0 1px 2px rgba(16,24,40,.04),0 1px 3px rgba(16,24,40,.05)}
-.card h2{font-size:13px;letter-spacing:.05em;color:#374151;margin:0 0 10px;display:flex;align-items:center;gap:8px}
-.card h2::before{content:"";width:4px;height:14px;border-radius:2px;background:linear-gradient(180deg,#3b82f6,#2563eb)}
-.row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #f0f1f3;font-size:14px}
-.row:first-of-type{border-top:none}
-.row label{flex:1}
-.row .hint{display:block;color:#8a8f98;font-size:12px;margin-top:2px;line-height:1.5}
-.engine-controls{display:flex;align-items:center;gap:8px}
-.engine-controls input[type=text]{width:min(150px,32vw)}
-input[type=text],input[type=password],input[type=number]{width:210px;padding:8px 10px;border:1px solid #d8dbdf;border-radius:10px;font-size:14px;background:#fbfbfc;transition:border-color .15s,box-shadow .15s}
-input:focus,textarea:focus{outline:none;border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.15);background:#fff}
-input[type=checkbox]{width:19px;height:19px;accent-color:#2563eb}
-textarea{width:100%;padding:9px;border:1px solid #d8dbdf;border-radius:10px;font-size:14px;min-height:56px;background:#fbfbfc}
-button{padding:11px 26px;border:0;border-radius:11px;background:linear-gradient(180deg,#3b82f6,#2563eb);color:#fff;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 2px 8px rgba(37,99,235,.35);transition:filter .15s}
-button:hover{filter:brightness(1.07)}
-.msg{margin-top:10px;font-size:13px;min-height:18px}
-.ok{color:#1a9e54}.bad{color:#e0483e}
-.top{display:flex;justify-content:space-between;align-items:flex-start}
-a{color:#2563eb;text-decoration:none;font-size:13px}
-.t h3{font-size:13.5px;margin:16px 0 5px;color:#111827}
-.t h3:first-child{margin-top:2px}
-.t p,.t li{font-size:13.5px;line-height:1.7;color:#4b5563}
-.t ol,.t ul{padding-left:20px;margin:4px 0}
-.t code{background:#f3f4f6;padding:1px 6px;border-radius:6px;font-size:12.5px;color:#1f2937}
-.chip{display:inline-block;background:#eef2ff;color:#1d4ed8;border:1px solid #dbeafe;border-radius:999px;padding:2px 10px;font-size:12.5px;margin:2px 3px 2px 0}
+__THEME_CSS__
+.wrap { width: min(1080px, 100% - 44px); margin: 0 auto; padding: 32px 0 14px }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 23px }
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0 }
+.brand h1 { margin: 0; font-size: clamp(22px, 4vw, 30px) }
+.brand .sub { margin-top: 5px; font-size: 12px; overflow-wrap: anywhere }
+.top-actions { display: flex; align-items: center; gap: 12px; flex: none }
+.top-actions a { padding: 7px 0; border-radius: 4px }
+.card { margin-bottom: 14px }
+.card h2 { margin: 0 0 13px; font-size: 17px }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 13px; padding: 10px 0; border-top: 1px solid var(--border) }
+.row:first-of-type { border-top: 0 }
+.row:last-child { padding-bottom: 0 }
+.row label { flex: 1; min-width: 0 }
+.row .hint { display: block; margin-top: 2px }
+.row input:not([type=checkbox]) { width: min(190px, 42%) }
+input[type=checkbox] {
+  appearance: none;
+  display: inline-block;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 23px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--switch-off);
+  cursor: pointer;
+  transition: background .18s ease;
+}
+input[type=checkbox]::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px #0004;
+  transition: transform .18s ease;
+}
+input[type=checkbox]:checked { background: var(--primary-solid) }
+input[type=checkbox]:checked::before { transform: translateX(17px) }
+@media (prefers-reduced-motion: reduce) {
+  input[type=checkbox], input[type=checkbox]::before { transition: none }
+}
+.engine-grid, .settings-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
+.engine-card {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--input);
+}
+.engine-card.is-off { opacity: .68 }
+.engine-card:focus-within { opacity: 1 }
+.engine-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.engine-heading h3 { margin: 0; font-size: 15px }
+.engine-desc { margin: 4px 0 8px }
+.engine-tags { margin-bottom: 8px }
+.engine-alias { display: flex; margin-top: auto; align-items: center; gap: 10px; color: var(--muted); font-size: 13px }
+.engine-alias input { width: min(165px, 80%); padding: 5px 8px }
+textarea { width: 100%; min-height: 72px; resize: vertical }
+.field-hint { margin: 4px 0 0 }
+#settings { min-width: 0; margin: 0; padding: 0; border: 0 }
+.save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  min-height: 63px;
+  padding: 8px 12px max(8px, env(safe-area-inset-bottom));
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--card);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow);
+}
+#save[data-dirty] { box-shadow: 0 0 0 3px var(--primary-soft) }
+.toast {
+  position: fixed;
+  z-index: 2;
+  top: 16px;
+  right: 16px;
+  max-width: min(380px, 100% - 32px);
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid currentColor;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.test-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
+.test-form input[type=file] { flex: 1; min-width: min(100%, 230px) }
+.test-form input::file-selector-button {
+  margin-right: 10px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+.test-message { margin: 8px 0 0 }
+.result-scroll { overflow-x: auto }
+.test-results { width: 100%; margin-top: 10px; border-collapse: collapse; text-align: left }
+.test-results th, .test-results td { padding: 9px 8px; border-bottom: 1px solid var(--border) }
+.test-results th { color: var(--muted); font-size: 12px; white-space: nowrap }
+.test-results td { overflow-wrap: anywhere }
+.test-results td:nth-child(2), .test-results td:nth-child(3) { white-space: nowrap }
+.test-results tr:last-child td { border-bottom: 0 }
+.t details { border-top: 1px solid var(--border); padding: 9px 0 }
+.t details:last-child { padding-bottom: 0 }
+.t summary { display: flex; align-items: center; justify-content: space-between; font-weight: 650; cursor: pointer; list-style: none }
+.t summary::-webkit-details-marker { display: none }
+.t summary::after { content: ""; width: 7px; height: 7px; margin-right: 4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) }
+.t details[open] summary { margin-bottom: 7px }
+.t details[open] summary::after { transform: rotate(225deg) }
+.t p, .t li { color: var(--muted); line-height: 1.7 }
+.t ol, .t ul { padding-left: 22px; margin: 4px 0 }
+.t code { background: var(--primary-soft); padding: 2px 5px; border-radius: 4px; color: var(--text); overflow-wrap: anywhere }
+.chip {
+  display: inline-block;
+  padding: 2px 8px;
+  margin: 2px 4px 2px 0;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 650;
+}
+@media (max-width: 580px) {
+  .wrap { width: calc(100% - 24px); padding-top: 18px }
+  .card { padding: 16px }
+  .top { gap: 10px; margin-bottom: 16px }
+  .top-actions { gap: 8px; font-size: 12px }
+  .brand .sub { font-size: 11px }
+}
+@media (max-width: 680px) {
+  .engine-grid, .settings-columns { grid-template-columns: minmax(0, 1fr) }
+  .settings-columns { gap: 0 }
+}
 </style></head><body>
 <div class="wrap">
-<div class="top"><div><h1>搜图插件管理</h1><div class="sub">astrbot_plugin_img_rev_searcher · 图形配置面板</div></div><a href="/logout">退出登录</a></div>
+<header class="top">
+  <div class="brand">__BRAND_ICON__<div><h1>搜图插件管理</h1><div class="sub">astrbot_plugin_img_rev_searcher</div></div></div>
+  <div class="top-actions">__THEME_BUTTON__<a href="/logout">退出登录</a></div>
+</header>
 
+<fieldset id="settings" disabled aria-label="搜图插件设置">
+<section class="card"><h2>搜索引擎</h2><div class="engine-grid" id="engines"></div></section>
+
+<div class="settings-columns">
+<div>
 <div class="card"><h2>通用</h2>
-<div class="row"><label>代理服务器地址<span class="hint">如 http://mihomo:7890，留空直连</span></label><input type="text" id="proxies"></div>
-<div class="row"><label>自动发送文本结果<span class="hint">搜完直接发带链接的文本结果，不再询问</span></label><input type="checkbox" id="auto_send_text_results"></div>
-<div class="row"><label>启用 LLM 工具<span class="hint">主模型可自然语言调用搜图（multi_engine_image_search）</span></label><input type="checkbox" id="enable_llm_tool"></div>
-<div class="row"><label>等待搜索参数超时（秒）</label><input type="number" id="search_params_timeout" min="5" max="600"></div>
-<div class="row"><label>等待文本确认超时（秒）</label><input type="number" id="text_confirm_timeout" min="5" max="600"></div>
+<div class="row"><label for="proxies">代理服务器地址<span class="hint">如 http://mihomo:7890，留空直连</span></label><input type="text" id="proxies"></div>
+<div class="row"><label for="auto_send_text_results">自动发送文本结果<span class="hint">搜完直接发带链接的文本结果，不再询问</span></label><input type="checkbox" id="auto_send_text_results"></div>
+<div class="row"><label for="enable_llm_tool">启用 LLM 工具<span class="hint">主模型可自然语言调用搜图（multi_engine_image_search）</span></label><input type="checkbox" id="enable_llm_tool"></div>
+<div class="row"><label for="search_params_timeout">等待搜索参数超时（秒）</label><input type="number" id="search_params_timeout" min="5" max="600"></div>
+<div class="row"><label for="text_confirm_timeout">等待文本确认超时（秒）</label><input type="number" id="text_confirm_timeout" min="5" max="600"></div>
 </div>
 
-<div class="card"><h2>搜索引擎开关</h2><div id="engines"></div></div>
-
-<div class="card"><h2>触发关键词</h2>
-<textarea id="trigger_keywords"></textarea>
-<div class="hint" style="color:#8a8f98;font-size:12px;margin-top:4px">一行一个。消息以任一关键词开头即触发搜图流程。</div>
+<div class="card"><h2 id="trigger_heading">触发关键词</h2>
+<textarea id="trigger_keywords" aria-labelledby="trigger_heading"></textarea>
+<div class="hint field-hint">一行一个。消息以任一关键词开头即触发搜图流程。</div>
+</div>
 </div>
 
+<div>
 <div class="card"><h2>SauceNAO 参数</h2>
-<div class="row"><label>API Key<span class="hint" id="key_state"></span></label><input type="password" id="saucenao_api_key" placeholder="留空 = 不修改"></div>
-<div class="row"><label>隐藏评级（hide）<span class="hint">0 不隐藏 / 1 隐藏已确认 / 2 隐藏疑似 / 3 全部隐藏</span></label><input type="number" id="saucenao_hide" min="0" max="3"></div>
-<div class="row"><label>返回结果数（numres）</label><input type="number" id="saucenao_numres" min="1" max="20"></div>
-<div class="row"><label>最低相似度（minsim）</label><input type="number" id="saucenao_minsim" min="0" max="100"></div>
+<div class="row"><label for="saucenao_api_key">API Key<span class="hint" id="key_state"></span></label><input type="password" id="saucenao_api_key" placeholder="留空 = 不修改"></div>
+<div class="row"><label for="saucenao_hide">隐藏评级（hide）<span class="hint">0 不隐藏 / 1 隐藏已确认 / 2 隐藏疑似 / 3 全部隐藏</span></label><input type="number" id="saucenao_hide" min="0" max="3"></div>
+<div class="row"><label for="saucenao_numres">返回结果数（numres）</label><input type="number" id="saucenao_numres" min="1" max="20"></div>
+<div class="row"><label for="saucenao_minsim">最低相似度（minsim）</label><input type="number" id="saucenao_minsim" min="0" max="100"></div>
 </div>
 
 <div class="card"><h2>引擎 Cookie（只写不读）</h2>
-<div class="row"><label>E-Hentai Cookie<span class="hint" id="ehentai_cookie_state"></span><span class="hint">格式：ipb_member_id=…; ipb_pass_hash=…; igneous=…，ExHentai 搜索必须提供有效 Cookie</span></label><input type="password" id="ehentai_cookie" placeholder="留空 = 不修改"></div>
-<div class="row"><label>Google Cookie<span class="hint" id="google_cookie_state"></span><span class="hint">Google Lens 用；无痕模式 Cookie 有效期约 1 天。引擎当前关闭时填了暂不生效</span></label><input type="password" id="google_cookie" placeholder="留空 = 不修改"></div>
+<div class="row"><label for="ehentai_cookie">E-Hentai Cookie<span class="hint" id="ehentai_cookie_state"></span><span class="hint">格式：ipb_member_id=…; ipb_pass_hash=…; igneous=…，ExHentai 搜索必须提供有效 Cookie</span></label><input type="password" id="ehentai_cookie" placeholder="留空 = 不修改"></div>
+<div class="row"><label for="google_cookie">Google Cookie<span class="hint" id="google_cookie_state"></span><span class="hint">Google Lens 用；无痕模式 Cookie 有效期约 1 天。引擎当前关闭时填了暂不生效</span></label><input type="password" id="google_cookie" placeholder="留空 = 不修改"></div>
 </div>
 
 <div class="card"><h2>Google Lens</h2>
-<div class="row"><label>自动获取 Cookie<span class="hint">需要容器外浏览器服务配合，一般关闭；手动填 Cookie 不受影响</span></label><input type="checkbox" id="auto_google_cookie_enabled"></div>
+<div class="row"><label for="auto_google_cookie_enabled">自动获取 Cookie<span class="hint">需要容器外浏览器服务配合，一般关闭；手动填 Cookie 不受影响</span></label><input type="checkbox" id="auto_google_cookie_enabled"></div>
 </div>
+</div>
+</div>
+</fieldset>
+
+<section class="card" aria-labelledby="test_heading">
+  <h2 id="test_heading">引擎连通性测试</h2>
+  <p class="hint">使用已保存的设置测试当前启用的引擎。</p>
+  <form class="test-form" id="test_form">
+    <input type="file" id="test_image" name="image" accept="image/*" aria-label="选择测试图片" required>
+    <button type="submit" id="test_submit" class="secondary">开始测试</button>
+  </form>
+  <p class="hint test-message" id="test_message" role="status" hidden></p>
+  <div class="result-scroll" id="test_results" hidden>
+    <table class="test-results">
+      <thead><tr><th scope="col">引擎</th><th scope="col">结果</th><th scope="col">耗时</th><th scope="col">摘要</th></tr></thead>
+      <tbody id="test_rows"></tbody>
+    </table>
+  </div>
+</section>
 
 <div class="card t"><h2>使用教程</h2>
-<h3>怎么让机器人搜图</h3>
+<details>
+<summary>怎么让机器人搜图</summary>
 <ol>
 <li><b>关键词流程</b>：在聊天里发一张图片，并带上触发词<span id="trigger_tip"></span>；机器人会问你用哪个引擎，回复引擎 ID 或下面的别名即可。也可以先发引擎别名、再发图片，顺序反过来也行。</li>
 <li><b>自然语言流程</b>：直接对机器人说「帮我找一下这张图的出处」并附上图片，它会自己调用搜图工具（需在本页开启「启用 LLM 工具」）。</li>
 </ol>
 <p>引擎别名对照：</p>
 <p id="engine_aliases"></p>
-<h3>SauceNAO 的 API Key 怎么拿</h3>
+</details>
+<details>
+<summary>SauceNAO 的 API Key 怎么拿</summary>
 <ol>
 <li>打开 <code>saucenao.com</code> 注册并登录账号；</li>
 <li>进入账号的 API 页面（Account → API），复制那串 API Key；</li>
 <li>填到本页上方「SauceNAO 参数 → API Key」，保存即可。免费账号有每日搜索次数上限，搜动漫图优先用它。</li>
 </ol>
-<h3>E-Hentai 的 Cookie 怎么拿</h3>
+</details>
+<details>
+<summary>E-Hentai 的 Cookie 怎么拿</summary>
 <ol>
 <li>电脑浏览器登录 <code>e-hentai.org</code>；</li>
 <li>按 <code>F12</code> 打开开发者工具 →「应用（Application）」→「Cookie」→ 选中 e-hentai.org；</li>
@@ -160,43 +526,62 @@ a{color:#2563eb;text-decoration:none;font-size:13px}
 </ol>
 <p><code>ipb_member_id=值1; ipb_pass_hash=值2; igneous=值3</code></p>
 <p>没有这组 Cookie 时 E-Hentai 只能搜到受限结果，ExHentai 则完全搜不了。Cookie 等于你的登录凭证，不要发给任何人；过期了重新复制一遍即可。</p>
-<h3>Google Cookie 说明</h3>
+</details>
+<details>
+<summary>Google Cookie 说明</summary>
 <p>Google Lens 用的 Cookie 建议在浏览器无痕窗口里打开 google.com 后同样用 F12 复制整串，有效期约 1 天。<span id="google_tip"></span></p>
-<h3>其他引擎为什么没有要填的</h3>
+</details>
+<details>
+<summary>其他引擎为什么没有要填的</summary>
 <p>AnimeTrace、百度、必应、TinEye、Copyseeker 在本插件里都是免凭证调用的，不需要 Key 也不需要 Cookie，开开关就能用——不是漏做了，是它们本来就没有。</p>
-<h3>改完记得</h3>
+</details>
+<details>
+<summary>改完记得</summary>
 <p>在本页点「保存设置」，新设置会立即生效。</p>
+</details>
 </div>
 
-<button id="save">保存设置</button>
-<div class="msg" id="msg"></div>
+<footer class="save-bar">
+  <span class="hint" id="save_status" aria-live="polite" hidden>有未保存的更改</span>
+  <button id="save" type="button" class="secondary" disabled>保存设置</button>
+</footer>
+<div class="toast" id="save_toast" role="status" hidden></div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
 const ENGINE_META = __ENGINES_META__;
 const ENGINE_NAMES = Object.keys(ENGINE_META);
-let keySet = false;
+let savedBody = null;
+let saving = false;
+let toastTimer;
 function buildEngines(){
   const box = $("engines");
   ENGINE_NAMES.forEach(name => {
     const meta = ENGINE_META[name];
-    const row = document.createElement("div"); row.className = "row";
-    const lab = document.createElement("label"); lab.htmlFor = "alias_" + name; lab.textContent = meta.label;
-    const desc = document.createElement("span"); desc.className = "hint"; desc.textContent = meta.desc;
-    lab.appendChild(desc);
-    [["anime", "二次元"], ["cn_direct", "大陆直连"], ["need_key", "需 Key"]].forEach(([type, text]) => {
+    const card = document.createElement("article"); card.className = "engine-card";
+    const heading = document.createElement("div"); heading.className = "engine-heading";
+    const title = document.createElement("h3"); title.textContent = meta.label;
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.id = "engine_" + name;
+    cb.setAttribute("aria-label", "启用 " + meta.label);
+    const showState = () => card.classList.toggle("is-off", !cb.checked);
+    cb.addEventListener("change", showState);
+    heading.append(title, cb);
+    const desc = document.createElement("p"); desc.className = "hint engine-desc"; desc.textContent = meta.desc;
+    const tags = document.createElement("div"); tags.className = "engine-tags";
+    [["anime", "二次元"], ["cn_direct", "大陆直连"], ["need_key", "需 Key"], ["need_cookie", "需 Cookie"]].forEach(([type, text]) => {
       if(!meta[type]) return;
       const tag = document.createElement("span"); tag.className = "chip"; tag.textContent = text;
-      lab.appendChild(tag);
+      tags.appendChild(tag);
     });
-    const controls = document.createElement("div"); controls.className = "engine-controls";
+    const lab = document.createElement("label"); lab.className = "engine-alias"; lab.textContent = "别名";
     const alias = document.createElement("input"); alias.type = "text"; alias.id = "alias_" + name;
     alias.placeholder = "留空使用引擎 ID";
     alias.setAttribute("aria-label", meta.label + " 的别名");
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.id = "engine_" + name;
-    cb.setAttribute("aria-label", "启用 " + meta.label);
-    controls.appendChild(alias); controls.appendChild(cb);
-    row.appendChild(lab); row.appendChild(controls); box.appendChild(row);
+    lab.appendChild(alias);
+    card.append(heading, desc);
+    if(tags.childElementCount) card.appendChild(tags);
+    card.appendChild(lab);
+    box.appendChild(card);
   });
 }
 function renderTutorial(config){
@@ -217,7 +602,8 @@ function renderTutorial(config){
 }
 async function load(){
   const r = await fetch("/api/config");
-  if(!r.ok){ location.href = "/"; return; }
+  if(r.status === 401){ location.href = "/"; return; }
+  if(!r.ok) throw new Error("配置读取失败");
   const c = await r.json();
   $("proxies").value = c.proxies || "";
   $("auto_send_text_results").checked = !!c.auto_send_text_results;
@@ -225,12 +611,13 @@ async function load(){
   $("search_params_timeout").value = c.timeout_settings.search_params_timeout;
   $("text_confirm_timeout").value = c.timeout_settings.text_confirm_timeout;
   ENGINE_NAMES.forEach(n => {
-    $("engine_" + n).checked = c.available_apis[n] !== false;
+    const checkbox = $("engine_" + n);
+    checkbox.checked = c.available_apis[n] !== false;
+    checkbox.closest(".engine-card").classList.toggle("is-off", !checkbox.checked);
     $("alias_" + n).value = c.keyword.engine_keywords[n] || "";
   });
   $("trigger_keywords").value = (c.keyword.trigger_keywords || []).join("\\n");
-  keySet = !!c.saucenao.key_set;
-  $("key_state").textContent = keySet ? "当前已设置，留空表示不修改" : "当前未设置";
+  $("key_state").textContent = c.saucenao.key_set ? "当前已设置，留空表示不修改" : "当前未设置";
   $("saucenao_hide").value = c.saucenao.hide;
   $("saucenao_numres").value = c.saucenao.numres;
   $("saucenao_minsim").value = c.saucenao.minsim;
@@ -238,8 +625,11 @@ async function load(){
   $("ehentai_cookie_state").textContent = c.cookies.ehentai_set ? "当前已设置，留空表示不修改" : "当前未设置";
   $("google_cookie_state").textContent = c.cookies.google_set ? "当前已设置，留空表示不修改" : "当前未设置";
   renderTutorial(c);
+  savedBody = JSON.stringify(configBody());
+  $("settings").disabled = saving;
+  updateSaveState();
 }
-$("save").onclick = async () => {
+function configBody(){
   const body = {
     proxies: $("proxies").value.trim(),
     auto_send_text_results: $("auto_send_text_results").checked,
@@ -269,16 +659,111 @@ $("save").onclick = async () => {
     body.available_apis[n] = $("engine_" + n).checked;
     body.keyword.engine_keywords[n] = $("alias_" + n).value;
   });
-  const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  const d = await r.json().catch(() => ({}));
-  const msg = $("msg");
-  if(r.ok){ msg.className = "msg ok"; msg.textContent = d.message || "已保存"; $("saucenao_api_key").value = ""; $("ehentai_cookie").value = ""; $("google_cookie").value = ""; load(); }
-  else { msg.className = "msg bad"; msg.textContent = d.error || ("保存失败（" + r.status + "）"); }
+  return body;
+}
+function confirmUnsaved(event){
+  event.preventDefault();
+  event.returnValue = true;
+}
+function updateSaveState(){
+  const dirty = savedBody !== null && JSON.stringify(configBody()) !== savedBody;
+  const button = $("save");
+  button.toggleAttribute("data-dirty", dirty);
+  button.classList.toggle("secondary", !dirty);
+  button.disabled = saving || savedBody === null;
+  button.textContent = saving ? "保存中…" : "保存设置";
+  $("save_status").hidden = !dirty;
+  if(dirty) window.addEventListener("beforeunload", confirmUnsaved);
+  else window.removeEventListener("beforeunload", confirmUnsaved);
+}
+function showSaveToast(message, ok){
+  clearTimeout(toastTimer);
+  const toast = $("save_toast");
+  toast.className = "toast " + (ok ? "ok" : "bad");
+  toast.textContent = message;
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 3000);
+}
+$("save").onclick = async () => {
+  const body = JSON.stringify(configBody());
+  saving = true;
+  $("settings").disabled = true;
+  updateSaveState();
+  try {
+    const r = await fetch("/api/config", {method: "POST", headers: {"Content-Type": "application/json"}, body});
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok){ showSaveToast(d.error || ("保存失败（" + r.status + "）"), false); return; }
+    $("saucenao_api_key").value = "";
+    $("ehentai_cookie").value = "";
+    $("google_cookie").value = "";
+    savedBody = JSON.stringify(configBody());
+    try {
+      await load();
+      showSaveToast(d.message || "已保存", true);
+    } catch {
+      showSaveToast("已保存，配置读取失败", false);
+    }
+  } catch {
+    showSaveToast("保存失败，请重试", false);
+  } finally {
+    saving = false;
+    $("settings").disabled = false;
+    updateSaveState();
+  }
+};
+$("test_form").onsubmit = async event => {
+  event.preventDefault();
+  const file = $("test_image").files[0];
+  if(!file) return;
+  const button = $("test_submit");
+  const message = $("test_message");
+  const table = $("test_results");
+  const rows = $("test_rows");
+  const body = new FormData();
+  body.append("image", file);
+  rows.replaceChildren();
+  table.hidden = true;
+  message.className = "hint test-message";
+  message.textContent = "正在测试已启用的引擎…";
+  message.hidden = false;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/test", {method: "POST", body});
+    const results = await response.json();
+    if(!response.ok){
+      message.classList.add("bad");
+      message.textContent = results.error || "测试失败，请重试";
+      return;
+    }
+    for(const [engine, result] of Object.entries(results)){
+      const row = rows.insertRow();
+      row.insertCell().textContent = ENGINE_META[engine]?.label || engine;
+      const status = row.insertCell();
+      status.className = result.ok ? "ok" : "bad";
+      status.textContent = result.ok ? "✓ 成功" : "✗ 失败";
+      row.insertCell().textContent = result.ms + " ms";
+      row.insertCell().textContent = result.summary;
+    }
+    table.hidden = !rows.childElementCount;
+    message.hidden = !table.hidden;
+    if(!message.hidden) message.textContent = "当前没有可用的搜索引擎";
+  } catch {
+    message.classList.add("bad");
+    message.textContent = "测试失败，请重试";
+  } finally {
+    button.disabled = false;
+  }
 };
 buildEngines();
-load();
+$("settings").addEventListener("input", updateSaveState);
+$("settings").addEventListener("change", updateSaveState);
+load().catch(() => showSaveToast("配置读取失败，请刷新页面", false));
 </script>
-</body></html>"""
+</body></html>""".replace(
+    "__THEME_CSS__", THEME_CSS
+).replace("__THEME_SCRIPT__", THEME_SCRIPT).replace(
+    "__BRAND_ICON__", BRAND_ICON
+).replace("__THEME_BUTTON__", THEME_BUTTON)
 
 
 class PluginWebUI:
@@ -532,6 +1017,76 @@ class PluginWebUI:
             return web.json_response({"error": "配置已保存，更新运行参数失败"}, status=500)
         return web.json_response({"message": "已保存并立即生效"})
 
+    async def handle_test(self, request):
+        """
+        用上传的图片并发测试当前启用的搜索引擎。
+
+        参数:
+            request: 已登录用户发出的 multipart 上传请求
+
+        返回:
+            各引擎的测试状态、耗时和摘要
+        """
+        if not self._authed(request):
+            return web.json_response({"error": "未登录"}, status=401)
+        if request.content_type != "multipart/form-data":
+            return web.json_response({"error": "请上传一张图片"}, status=415)
+        image_data = bytearray()
+        try:
+            parts = await request.multipart()
+            image = await parts.next()
+            if not isinstance(image, BodyPartReader) or image.name != "image" or not image.filename:
+                return web.json_response({"error": "请上传一张图片"}, status=400)
+            while chunk := await image.read_chunk(64 * 1024):
+                if len(image_data) + len(chunk) > TEST_UPLOAD_LIMIT:
+                    return web.json_response({"error": "图片不能超过 20 MiB"}, status=413)
+                image_data.extend(chunk)
+        except (AssertionError, ValueError):
+            return web.json_response({"error": "无法读取上传的图片"}, status=400)
+        file_bytes = bytes(image_data)
+        del image_data
+
+        def verify_image():
+            with Image.open(io.BytesIO(file_bytes)) as uploaded:
+                uploaded.verify()
+
+        try:
+            await asyncio.to_thread(verify_image)
+        except (Image.DecompressionBombError, OSError, SyntaxError, ValueError):
+            return web.json_response({"error": "无法识别图片文件"}, status=400)
+
+        enabled = tuple(self.plugin.available_engines)
+        search_model = self.plugin.search_model
+        saucenao = ((self.config.get("default_params") or {}).get("saucenao") or {})
+        private_values = {self.password, str(saucenao.get("api_key") or "")}
+        for cookie in (self.config.get("default_cookies") or {}).values():
+            if isinstance(cookie, str):
+                private_values.add(cookie)
+                private_values.update(part.partition("=")[2].strip() for part in cookie.split(";"))
+        private_values.discard("")
+
+        async def test_engine(engine):
+            start = time.monotonic()
+            ok = False
+            try:
+                result = await asyncio.wait_for(
+                    search_model.search(api=engine, file=file_bytes, raise_on_error=True),
+                    timeout=TEST_ENGINE_TIMEOUT,
+                )
+                if result and result.strip():
+                    summary = summarize_test_result(result, private_values)
+                    ok = True
+                else:
+                    summary = "未找到匹配结果"
+            except asyncio.TimeoutError:
+                summary = "请求超时"
+            except Exception:
+                summary = "请求失败"
+            return engine, {"ok": ok, "ms": round((time.monotonic() - start) * 1000), "summary": summary}
+
+        results = await asyncio.gather(*(test_engine(engine) for engine in enabled))
+        return web.json_response(dict(results))
+
     # ---------- 生命周期 ----------
     async def start(self):
         if not self.password:
@@ -543,6 +1098,7 @@ class PluginWebUI:
         app.router.add_get("/logout", self.handle_logout)
         app.router.add_get("/api/config", self.handle_get_config)
         app.router.add_post("/api/config", self.handle_post_config)
+        app.router.add_post("/api/test", self.handle_test)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         self._site = web.TCPSite(self._runner, self.host, self.port)
