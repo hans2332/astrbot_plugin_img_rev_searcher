@@ -111,34 +111,34 @@
 
 ## 阶段 2：WebUI 安全与体验
 
-- [ ] **2.1 使用 AstrBot 官方方式保存配置**
+- [x] **2.1 使用 AstrBot 官方方式保存配置**
   - 位置：`webui.py` `_persist`（L347-L355）与 `config_file_path`。
   - 优先：`if hasattr(self.plugin.config, "save_config"): self.plugin.config.save_config()`；否则回退到现有写文件逻辑（保留，作为兼容）。
 
-- [ ] **2.2 保存后热更新运行参数（免重载）**
+- [x] **2.2 保存后热更新运行参数（免重载）**
   - 在 `main.py` 中把 `__init__` 里解析配置的代码（引擎开关、超时、关键词、engine_keywords、auto_send_text_results、enable_llm_tool、search_model）抽成 `def _load_runtime_config(self): ...`，`__init__` 调用它。
   - `webui.py` 的 `handle_post_config` 保存成功后调用 `self.plugin._load_runtime_config()`。
   - 返回文案改为"已保存并立即生效"（代理/Cookie 变更同样生效，因为 search_model 被重建）。
   - 同步删除页面中所有"需要去 AstrBot 面板重载"的提示（L162、L167 及 `_conf_schema.json` 中 web_admin.enabled 的 hint）。
 
-- [ ] **2.3 登录防爆破**
+- [x] **2.3 登录防爆破**
   - `PluginWebUI` 增加 `self._fail = {}  # ip -> (count, first_ts)`；同一 IP 10 分钟内失败 ≥5 次返回 429"尝试过多，请稍后再试"。
   - IP 取 `request.remote`。
 
-- [ ] **2.4 Cookie 与会话加固**
+- [x] **2.4 Cookie 与会话加固**
   - `resp.set_cookie("irs_admin", token, httponly=True, samesite="Strict", max_age=7*24*3600)`。
   - token 存储改为 `dict[token -> expire_ts]`，校验时检查过期。
   - POST `/api/config` 额外校验请求头 `Content-Type: application/json`（简单 CSRF 防护）。
 
-- [ ] **2.5 默认监听地址改为 127.0.0.1**
+- [x] **2.5 默认监听地址改为 127.0.0.1**
   - `_conf_schema.json` 的 `web_admin.host.default` 改为 `"127.0.0.1"`，hint 改为"仅本机访问；需要局域网/Tailscale 访问时改为 0.0.0.0"。
   - `webui.py` L243 默认值同步改为 `127.0.0.1`。
 
-- [ ] **2.6 去掉教程中的写死内容**
+- [x] **2.6 去掉教程中的写死内容**
   - `webui.py` L158 "本机当前已关闭 Google 引擎，这一栏可以先不填" → 改为根据 `available_apis.google` 动态显示（在 `load()` 中用 JS 设置一个 `<span id="google_tip">`）。
   - 引擎字母对照 chips（L142）改为由后端根据 `keyword.engine_keywords` 实际配置动态生成（在 `_public_config` 增加 `engine_keywords` 字段返回）。
 
-- [ ] **2.7 WebUI 可编辑引擎别名**
+- [x] **2.7 WebUI 可编辑引擎别名**
   - 在"搜索引擎开关"卡片中，每个引擎一行：左侧名称+描述+标签，右侧"别名输入框 + 开关"。
   - `_apply_update` 支持 `keyword.engine_keywords`，校验：别名不能重复、不能与其他引擎名冲突、不能含空格。
 
