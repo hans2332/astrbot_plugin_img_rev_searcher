@@ -69,3 +69,5 @@ ENGINES = {
 
 ALL_ENGINES = list(ENGINES.keys())
 DEFAULT_TRIGGER_KEYWORDS = ["以图搜图"]
+
+EXTENSIONLESS_IMAGE_HOSTS = frozenset({"multimedia.nt.qq.com.cn", "gchat.qpic.cn"})
