@@ -420,3 +420,7 @@ SauceNAOResponse
 TineyeResponse
 ```
 包含搜索结果、域名信息和元数据。
+
+## 致谢
+
+介绍图与结果图使用 [Noto Sans SC](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/notosanssc) 的 Regular、Bold 字形子集，按 [SIL Open Font License 1.1](ImgRevSearcher/resource/font/OFL-NotoSansSC.txt) 分发。
