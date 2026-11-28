@@ -1,5 +1,6 @@
 name: "astrbot_plugin_img_rev_searcher"
+display_name: "以图搜图"
 author: "drdon1234"
-description: "图片反搜项目，以图搜图，找出处"
-version: "3.7"
+description: "以图搜图找出处：8 引擎反搜 + LLM 自然语言调用 + WebUI 管理面板"
+version: "3.8"
 repo: "https://github.com/hans2332/astrbot_plugin_img_rev_searcher"
