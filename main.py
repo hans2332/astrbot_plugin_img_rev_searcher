@@ -120,7 +120,7 @@ def _format_engine_name(engine: str) -> str:
     return f"{ENGINES[engine]['label']}（{engine}）"
 
 
-@register("astrbot_plugin_img_rev_searcher", "drdon1234", "以图搜图，找出处", "3.5")
+@register("astrbot_plugin_img_rev_searcher", "drdon1234", "以图搜图，找出处", "3.8")
 class ImgRevSearcherPlugin(Star):
     """
     以图搜图插件主类

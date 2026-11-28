@@ -1,7 +1,7 @@
 # astrbot_plugin_img_rev_searcher 完善计划清单
 
 > 仓库：`hans2332/astrbot_plugin_img_rev_searcher`（fork 自 drdon1234，AstrBot 以图搜图插件）
-> 当前版本：metadata 3.7。本清单按 **优先级** 排序，每项都有「改哪里 / 怎么改 / 验收标准」。
+> 当前版本：3.8。本清单按 **优先级** 排序，每项都有「改哪里 / 怎么改 / 验收标准」。
 > 建议每完成一个阶段提交一次 commit，并在最后统一升级版本号到 **3.8**。
 
 ## 给执行者（Gemini）的总规则
@@ -44,7 +44,7 @@
 - [x] **0.3 新增 `.gitignore`**
   - 内容至少包含：`__pycache__/`、`*.pyc`、`.venv/`、`.idea/`、`.vscode/`、`*.json.tmp`、`.DS_Store`。
 
-- [ ] **0.4 统一版本号**
+- [x] **0.4 统一版本号**
   - `main.py` 的 `@register(..., "3.5")` 改为读取同一版本；最终（全部完成后）`metadata.yaml` 与 `@register` 都改为 `3.8`。
   - **验收**：两处版本号一致。
 
@@ -232,7 +232,7 @@
 
 ## 阶段 6：文档
 
-- [ ] **6.1 重写 README.md**（保留现有截图链接与 API 参数内容，但调整结构）
+- [x] **6.1 重写 README.md**（保留现有截图链接与 API 参数内容，但调整结构）
   - 顶部：标题 + 一句话简介 + 徽章（版本、License、AstrBot 插件）。
   - **删除**首行"本插件已经不再维护…"，替换为：
     > 本仓库 fork 自 [drdon1234/astrbot_plugin_img_rev_searcher](https://github.com/drdon1234/astrbot_plugin_img_rev_searcher)（上游已停止维护），在其基础上新增 WebUI 管理面板、LLM 自然语言搜图工具、引擎别名等功能并持续修复。
@@ -241,25 +241,31 @@
   - **修正**：Google Cookie 配置项名称为 `default_cookies.google`（原文误写为 `google_lens`）；去掉"桌面端需安装 Chrome / selenium 镜像"等已不可用的自动获取说明，改为"自动获取暂不可用，请手动填写"。
   - FAQ 至少包含：SauceNAO Key 获取、E-Hentai Cookie 获取（可从 webui.py 教程搬运）、大陆网络需配置代理、搜图无结果怎么办、WebUI 打不开（检查 host/port/防火墙/密码为空）。
 
-- [ ] **6.2 拆分 API 文档**
+- [x] **6.2 拆分 API 文档**
   - README 中"📑 API 参数文档"整节移动到 `docs/engines.md`，README 只保留一行链接。
 
-- [ ] **6.3 新增 `CHANGELOG.md`**
+- [x] **6.3 新增 `CHANGELOG.md`**
   - 根据 `git log` 整理 3.5 / 3.6 / 3.7 的变更，并新增 3.8 条目汇总本清单完成的内容。
 
-- [ ] **6.4 更新 `metadata.yaml`**
+- [x] **6.4 更新 `metadata.yaml`**
   - `description` 改为："以图搜图找出处：8 引擎反搜 + LLM 自然语言调用 + WebUI 管理面板"。
   - 视 AstrBot 版本支持情况补充 `display_name: 以图搜图`。
+
+### 发布收尾（已批准）
+
+- [x] 统一 `metadata.yaml` 与 `main.py` 的 `@register` 版本为 3.8（对应 0.4）。
+- [x] 在 `requirements.txt` 补充 Google Lens 使用的 `requests>=2.32.4,<3`。
+- [x] SauceNAO API Key 的配置默认值清空，提示填入自己的 Key，并保留已有配置值的读取行为。
 
 ---
 
 ## 完成后自检清单
 
-- [ ] `python -m py_compile` 全部通过；`pytest -q` 通过；`ruff check` 无致命错误
+- [x] `python -m py_compile` 全部通过；`pytest -q` 通过；`ruff check` 无致命错误
 - [ ] 在 AstrBot 中重载插件无报错，日志中无 Traceback
 - [ ] 手测：`以图搜图` → 选 `s` → 发图 → 收到结果图 → 回复"是"收到文本
 - [ ] 手测：`以图搜图 s` + 图片一次发送；引用图片 + `以图搜图 a`
 - [ ] 手测：对机器人说"这张图出自哪里"（带图）→ LLM 工具返回多引擎结果
 - [ ] 手测：WebUI 登录 → 修改超时与引擎开关 → 保存 → **不重载**即生效
 - [ ] 手测：WebUI 输错密码 5 次被限流
-- [ ] `metadata.yaml` 与 `@register` 版本号均为 3.8
+- [x] `metadata.yaml` 与 `@register` 版本号均为 3.8

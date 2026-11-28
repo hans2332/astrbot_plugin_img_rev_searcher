@@ -265,8 +265,8 @@
           "api_key": {
             "description": "SauceNAO API密钥",
             "type": "string",
-            "hint": "用于访问SauceNAO API，免费账户每日限制150次，每30秒4次",
-            "default": "a4ab3f81009b003528f7e31aed187fa32a063f58"
+            "hint": "请填写你自己的 SauceNAO API Key，可在 SauceNAO 账户的 API 页面获取",
+            "default": ""
           },
           "hide": {
             "description": "隐藏级别",
