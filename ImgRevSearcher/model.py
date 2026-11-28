@@ -1,12 +1,19 @@
 import io
+from itertools import islice
 from pathlib import Path
 from typing import Any, Optional
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
+from .render import COLOR_THEME, draw_header, drawable_text, load_font, text_width, wrap_text
 from .utils import Network
 from .utils.types import FileContent
 from .utils.api_request import AnimeTrace, BaiDu, Bing, Copyseeker, EHentai, GoogleLens, SauceNAO, Tineye
 import time
 import asyncio
+
+try:
+    from ..constants import ENGINES
+except ImportError:  # 兼容作为顶层 ImgRevSearcher 包导入
+    from constants import ENGINES
 
 
 ENGINE_MAP = {
@@ -362,16 +369,11 @@ class BaseSearchModel:
             Image.Image: 渲染后的结果图像
         """
         margin = 20
-        lines = result.split('\n')
-        base_dir = Path(__file__).parent
-        font_path = str(base_dir / "resource/font/arialuni.ttf")
-        try:
-            font = ImageFont.truetype(font_path, 18)
-            title_font = ImageFont.truetype(font_path, 24)
-        except IOError:
-            font = ImageFont.load_default()
-            title_font = ImageFont.load_default()
+        font = load_font(18, text=result)
+        lines = drawable_text(result, font).split('\n')
         title_text = f"{api.upper()} 搜索结果"
+        title_font = load_font(24, bold=True, text=title_text)
+        title_text = drawable_text(title_text, title_font)
         if hasattr(title_font, "getbbox"):
             title_width = title_font.getbbox(title_text)[2] + margin * 2
         else:
@@ -405,26 +407,29 @@ class BaseSearchModel:
         content_height = margin + line_height * len(lines)
         source_area_height = source_img_height + margin * 2 if source_image else 0
         total_height = header_height + content_height + source_area_height
-        img = Image.new('RGB', (width, total_height), color='white')
+        img = Image.new('RGB', (width, total_height), COLOR_THEME["bg"])
         draw = ImageDraw.Draw(img)
-        draw.rectangle([(0, 0), (width, header_height)], fill='#4a6ea9')
-        draw.text((margin, margin), title_text, font=title_font, fill='white')
+        draw_header(img, (0, 0, width, header_height), radius=14)
+        draw.text((margin, margin), title_text, font=title_font, fill=COLOR_THEME["header_text"])
+        draw.rounded_rectangle((7, header_height, width - 8, total_height - 7), radius=12,
+                               fill=COLOR_THEME["card"], outline=COLOR_THEME["border"])
         y_offset = header_height
         if source_image:
             x_center = (width - source_img_width) // 2
             img.paste(source_image, (x_center, y_offset + margin))
             y_offset += source_img_height + margin * 2
-            draw.line([(margin, y_offset - margin // 2), (width - margin, y_offset - margin // 2)], fill='#cccccc', width=2)
+            draw.line([(margin, y_offset - margin // 2), (width - margin, y_offset - margin // 2)],
+                      fill=COLOR_THEME["border"], width=2)
         y_position = y_offset
         for line in lines:
             if line.startswith('='):
-                draw.line([(margin, y_position), (width - margin, y_position)], fill='#cccccc', width=1)
+                draw.line([(margin, y_position), (width - margin, y_position)], fill=COLOR_THEME["border"], width=1)
             else:
-                draw.text((margin, y_position), line, font=font, fill='black')
+                draw.text((margin, y_position), line, font=font, fill=COLOR_THEME["text"])
             y_position += line_height
         return img
 
-    def draw_error(self, api: str, error_msg: str) -> Image.Image:
+    def draw_error(self, api: str, error_msg: str, available_engines: Optional[list[str]] = None) -> Image.Image:
         """
         绘制错误信息图像
 
@@ -433,23 +438,54 @@ class BaseSearchModel:
         参数:
             api: 搜索引擎API名称
             error_msg: 错误消息文本
+            available_engines: 当前已启用的引擎 ID
 
         返回:
             Image.Image: 渲染后的错误图像
         """
-        width, height = 600, 200
-        img = Image.new('RGB', (width, height), color='white')
+        width, margin, inset = 600, 20, 14
+        text_x = margin + inset
+        text_area_width = width - 2 * text_x
+        title = f"{api.upper()} 搜索失败"
+        reason = f"错误信息: {error_msg}"
+        font = load_font(18, text=reason)
+        title_font = load_font(24, bold=True, text=title)
+        reasons = list(islice(wrap_text(drawable_text(reason, font), font, text_area_width), 3))
+        if len(reasons) > 2:
+            ellipsis = "…" if drawable_text("…", font) == "…" else "..."
+            last_line = reasons[1]
+            while last_line and text_width(last_line + ellipsis, font) > text_area_width:
+                last_line = last_line[:-1]
+            reasons = [reasons[0], last_line + ellipsis]
+
+        other_engines = [
+            f"{ENGINES[engine]['label']}（{engine}）"
+            for engine in dict.fromkeys(available_engines or ())
+            if engine != api.lower() and engine in ENGINES
+        ][:2]
+        hint = f"可尝试其他引擎：{'、'.join(other_engines)}" if other_engines else ""
+        hint_font = load_font(16, text=hint)
+        hints = list(wrap_text(drawable_text(hint, hint_font), hint_font, text_area_width)) if hint else []
+
+        reason_y, line_height = 79, 28
+        reason_bottom = reason_y + 2 * inset + len(reasons) * line_height
+        hint_y = reason_bottom + 10
+        hint_bottom = hint_y + 2 * inset + len(hints) * 24
+        height = max(200, (hint_bottom if hints else reason_bottom) + margin)
+        img = Image.new('RGB', (width, height), COLOR_THEME["bg"])
+        draw_header(img, (margin, 14, width - margin, 67), radius=12)
         draw = ImageDraw.Draw(img)
-        draw.rectangle([(0, 0), (width, 60)], fill='#e74c3c')
-        try:
-            base_dir = Path(__file__).parent
-            font_path = str(base_dir / "resource/font/arialuni.ttf")
-            font = ImageFont.truetype(font_path, 18)
-            title_font = ImageFont.truetype(font_path, 24)
-        except IOError:
-            font = ImageFont.load_default()
-            title_font = ImageFont.load_default()
-        margin = 20
-        draw.text((margin, margin), f"{api.upper()} 搜索失败", font=title_font, fill='white')
-        draw.text((margin, 80), f"错误信息: {error_msg}", font=font, fill='black')
+        draw.polygon([(41, 25), (26, 54), (56, 54)], fill=COLOR_THEME["danger"])
+        draw.line((41, 35, 41, 44), fill=COLOR_THEME["card"], width=2)
+        draw.ellipse((40, 47, 42, 49), fill=COLOR_THEME["card"])
+        draw.text((64, 20), drawable_text(title, title_font), font=title_font, fill=COLOR_THEME["header_text"])
+        draw.rounded_rectangle((margin, reason_y, width - margin, reason_bottom), radius=12,
+                               fill=COLOR_THEME["danger_bg"])
+        for index, line in enumerate(reasons):
+            draw.text((text_x, reason_y + inset + index * line_height), line, font=font, fill=COLOR_THEME["text"])
+        if hints:
+            draw.rounded_rectangle((margin, hint_y, width - margin, hint_bottom), radius=12,
+                                   fill=COLOR_THEME["accent_bg"])
+            for index, line in enumerate(hints):
+                draw.text((text_x, hint_y + inset + index * 24), line, font=hint_font, fill=COLOR_THEME["accent"])
         return img

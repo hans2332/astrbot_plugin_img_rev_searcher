@@ -1,7 +1,7 @@
 """与 AstrBot 无关的图片链接和文本处理工具。"""
 
 import os
-from typing import List
+from typing import Iterable, List, Optional
 from urllib.parse import urlparse
 
 try:
@@ -63,3 +63,16 @@ def split_text_by_length(text: str, max_length: int = 4000) -> List[str]:
         result.append(text[:cut_index])
         text = text[cut_index:]
     return result
+
+
+def format_trigger_examples(trigger_keywords: Iterable[str]) -> str:
+    """按配置顺序展示当前触发词。"""
+    return "、".join(f"「{keyword}」" for keyword in trigger_keywords)
+
+
+def first_enabled_alias(engines: Iterable[str], engine_keywords: dict) -> Optional[str]:
+    """查找当前可用引擎的首个配置别名。"""
+    return next(
+        (alias for engine in engines for alias, target in engine_keywords.items() if target == engine),
+        None,
+    )

@@ -14,7 +14,7 @@ from astrbot.api.star import Context, Star, register
 from .ImgRevSearcher.model import BaseSearchModel
 from .ImgRevSearcher.render import render_engine_intro
 from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
-from .utils_text import is_image_url, split_text_by_length
+from .utils_text import first_enabled_alias, format_trigger_examples, is_image_url, split_text_by_length
 
 IMAGE_FILE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff'}
 
@@ -339,7 +339,8 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".jpg") as temp_file:
+        suffix = ".png" if content.startswith(b"\x89PNG\r\n\x1a\n") else ".jpg"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
             temp_file.write(content)
             temp_file_path = temp_file.name
         try:
@@ -350,7 +351,7 @@ class ImgRevSearcherPlugin(Star):
 
     async def _send_engine_intro(self, event: AstrMessageEvent):
         """
-        绘制并发送引擎表格介绍图片，便于用户首次选择
+        绘制并发送引擎介绍图片，便于用户首次选择
 
         参数:
             event: 事件对象
@@ -362,7 +363,7 @@ class ImgRevSearcherPlugin(Star):
             无
         """
         img_bytes = await asyncio.to_thread(
-            lambda: render_engine_intro(self.available_engines, self.engine_keywords)
+            lambda: render_engine_intro(self.available_engines, self.engine_keywords, self.trigger_keywords)
         )
         async for result in self._send_image(event, img_bytes):
                 yield result
@@ -395,7 +396,7 @@ class ImgRevSearcherPlugin(Star):
                 source_image = Image.open(img_buffer)
                 result_img = search_model.draw_results(engine, result_text, source_image)
             except Exception as e:
-                result_img = search_model.draw_error(engine, str(e))
+                result_img = search_model.draw_error(engine, str(e), available_engines=self.available_engines)
             output = io.BytesIO()
             result_img.save(output, format="JPEG", quality=85)
             output.seek(0)
@@ -460,7 +461,12 @@ class ImgRevSearcherPlugin(Star):
             engine(string): 可选，只用指定的一个搜索引擎：saucenao（二次元插画/Pixiv出处）、animetrace（动画截图认番）、baidu（百度识图）、bing（必应识图）、tineye（查找相同图片）、ehentai（E站搜图）、google（Google Lens）、copyseeker。留空则自动组合使用 saucenao、animetrace、baidu 三个引擎。
         """
         if not getattr(self, "enable_llm_tool", True):
-            return "图片反搜的 LLM 工具已被管理员在插件配置中关闭，请改用发送关键词（如「搜图」）的方式触发搜图。"
+            examples = format_trigger_examples(self.trigger_keywords)
+            if examples:
+                hint = f"请改用发送关键词（如{examples}）的方式触发搜图。"
+            else:
+                hint = "当前没有可用的触发关键词。"
+            return f"图片反搜的 LLM 工具已被管理员在插件配置中关闭，{hint}"
         if not self.available_engines:
             return "当前没有启用任何搜索引擎，无法搜图，请联系管理员在插件配置中启用至少一个引擎。"
         img_url = get_img_urls(event.message_obj)
@@ -537,13 +543,16 @@ class ImgRevSearcherPlugin(Star):
         if not self.available_engines:
             yield event.plain_result("当前没有可用的搜索引擎，请联系管理员在配置中启用至少一个引擎")
             return
-        example_engine = _format_engine_name(self.available_engines[0])
+        example_alias = first_enabled_alias(self.available_engines, self.engine_keywords)
+        example_id = self.engine_keywords[example_alias] if example_alias else self.available_engines[0]
+        example_engine = _format_engine_name(example_id)
+        alias_hint = f"或别名（如「{example_alias}」）" if example_alias else ""
         if not state.get('engine'):
             async for result in self._send_engine_intro(event):
                 yield result
         if state.get('preloaded_img'):
             yield event.plain_result(
-                f"图片已接收，请回复引擎 ID（如 {example_engine} 括号内的 ID）或关键词（如 a），"
+                f"图片已接收，请回复引擎 ID（如 {example_engine} 括号内的 ID）{alias_hint}，"
                 f"{self.search_params_timeout}秒内有效"
             )
         elif state.get('engine'):
@@ -553,7 +562,7 @@ class ImgRevSearcherPlugin(Star):
             )
         else:
             yield event.plain_result(
-                f"请回复引擎 ID（如 {example_engine} 括号内的 ID）或关键词（如 a）并发送图片，"
+                f"请回复引擎 ID（如 {example_engine} 括号内的 ID）{alias_hint}并发送图片，"
                 f"{self.search_params_timeout}秒内有效"
             )
 
