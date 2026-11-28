@@ -47,6 +47,7 @@ ENGINES = {
         "anime": False,
         "cn_direct": False,
         "need_key": False,
+        "need_cookie": True,
         "desc": "通用识图（需 Cookie）",
     },
     "saucenao": {
