@@ -4,88 +4,20 @@ import os
 import re
 import tempfile
 import time
-from typing import List
-from pathlib import Path
-from urllib.parse import urlparse
+from typing import List, Optional
 import httpx
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import File, Image as AstrImage, Nodes, Node, Plain, Reply
 from astrbot.api.star import Context, Star, register
 from .ImgRevSearcher.model import BaseSearchModel
-from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES, EXTENSIONLESS_IMAGE_HOSTS
-
-COLOR_THEME = {
-    "bg": (255, 255, 255),
-    "header_bg": (67, 99, 216),
-    "header_text": (255, 255, 255),
-    "table_header": (240, 242, 245),
-    "cell_bg_even": (250, 250, 252),
-    "cell_bg_odd": (255, 255, 255),
-    "border": (180, 185, 195),
-    "text": (50, 50, 50),
-    "url": (41, 98, 255),
-    "success": (76, 175, 80),
-    "fail": (244, 67, 54),
-    "shadow": (0, 0, 0, 30),
-    "hint": (100, 100, 100)
-}
+from .ImgRevSearcher.render import render_engine_intro
+from .constants import ALL_ENGINES, DEFAULT_TRIGGER_KEYWORDS, ENGINES
+from .utils_text import is_image_url, split_text_by_length
 
 IMAGE_FILE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.tiff'}
 
-def is_image_url(text: str) -> bool:
-    """
-    判断文本是否为 HTTP(S) 图片 URL，允许指定图床的无扩展名链接
-
-    参数:
-        text (str): 待检测文本
-
-    返回:
-        bool: 是图片则True，否则False
-
-    异常:
-        无
-    """
-    try:
-        parsed = urlparse(text)
-    except ValueError:
-        return False
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
-    if parsed.path.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")):
-        return True
-    return parsed.hostname in EXTENSIONLESS_IMAGE_HOSTS and not os.path.splitext(parsed.path)[1]
-
-def split_text_by_length(text: str, max_length: int = 4000) -> List[str]:
-    """
-    按最大长度将长文本智能断行拆分，优先按50连字符切分
-
-    参数:
-        text (str): 待分割文本
-        max_length (int): 每段最大长度
-
-    返回:
-        List[str]: 拆分碎片
-
-    异常:
-        无
-    """
-    if len(text) <= max_length:
-        return [text]
-    separator = "-" * 50
-    result = []
-    while text:
-        if len(text) <= max_length:
-            result.append(text)
-            break
-        cut_index = max_length
-        separator_index = text.rfind(separator, 0, max_length)
-        if separator_index != -1 and separator_index > max_length // 2:
-            cut_index = separator_index + len(separator)
-        result.append(text[:cut_index])
-        text = text[cut_index:]
-    return result
 
 def get_img_urls(message) -> str:
     """
@@ -429,100 +361,9 @@ class ImgRevSearcherPlugin(Star):
         异常:
             无
         """
-        def create_engine_intro_image():
-            width = 1000
-            cell_height = 50
-            header_height = 60
-            title_height = 70
-            table_height = header_height + cell_height * len(self.available_engines)
-            height = title_height + table_height + 25
-            border_width = 2
-            
-            def rounded_rectangle(draw, xy, radius, fill=None, outline=None, width=1):
-                x1, y1, x2, y2 = xy
-                diameter = 2 * radius
-                draw.rectangle([x1 + radius, y1, x2 - radius, y2], fill=fill, outline=outline, width=width)
-                draw.rectangle([x1, y1 + radius, x2, y2 - radius], fill=fill, outline=outline, width=width)
-                draw.pieslice([x1, y1, x1 + diameter, y1 + diameter], 180, 270, fill=fill, outline=outline, width=width)
-                draw.pieslice([x2 - diameter, y1, x2, y1 + diameter], 270, 360, fill=fill, outline=outline, width=width)
-                draw.pieslice([x1, y2 - diameter, x1 + diameter, y2], 90, 180, fill=fill, outline=outline, width=width)
-                draw.pieslice([x2 - diameter, y2 - diameter, x2, y2], 0, 90, fill=fill, outline=outline, width=width)
-
-            img = Image.new('RGB', (width, height), COLOR_THEME["bg"])
-            draw = ImageDraw.Draw(img)
-            workspace_root = Path(__file__).parent
-            try:
-                font_path = str(workspace_root / "ImgRevSearcher/resource/font/arialuni.ttf")
-                title_font = ImageFont.truetype(font_path, 24)
-                header_font = ImageFont.truetype(font_path, 18)
-                body_font = ImageFont.truetype(font_path, 16)
-            except Exception:
-                title_font = ImageFont.load_default()
-                header_font = ImageFont.load_default()
-                body_font = ImageFont.load_default()
-            rounded_rectangle(draw, [20, 15, width - 20, title_height - 5], 10, fill=COLOR_THEME["header_bg"])
-            title = "可用搜索引擎"
-            title_width = draw.textlength(title, font=title_font) if hasattr(draw, 'textlength') else title_font.getsize(title)[0]
-            title_x = (width - title_width) // 2
-            draw.text((title_x, 25), title, font=title_font, fill=COLOR_THEME["header_text"])
-            table_x = 20
-            table_width = width - 40
-            col_widths = [int(table_width * 0.15), int(table_width * 0.40), int(table_width * 0.20), int(table_width * 0.25)]
-            table_y = title_height + 10
-            table_bottom = table_y + header_height + cell_height * len(self.available_engines)
-            draw.rectangle([table_x, table_y, table_x + sum(col_widths), table_y + header_height], fill=COLOR_THEME["table_header"])
-            y = table_y + header_height
-            for idx, engine in enumerate(self.available_engines):
-                if engine not in ENGINES:
-                    continue
-                row_bg = COLOR_THEME["cell_bg_even"] if idx % 2 == 0 else COLOR_THEME["cell_bg_odd"]
-                draw.rectangle([table_x, y, table_x + sum(col_widths), y + cell_height], fill=row_bg)
-                y += cell_height
-            headers = ["引擎", "网址", "二次元图片专用", "关键词"]
-            x = table_x
-            for i, header in enumerate(headers):
-                text_width = draw.textlength(header, font=header_font) if hasattr(draw, 'textlength') else header_font.getsize(header)[0]
-                text_x = x + (col_widths[i] - text_width) // 2
-                draw.text((text_x, table_y + (header_height - 18) // 2), header, font=header_font, fill=COLOR_THEME["text"])
-                x += col_widths[i]
-            y = table_y + header_height
-            for idx, engine in enumerate(self.available_engines):
-                if engine not in ENGINES:
-                    continue
-                info = ENGINES[engine]
-                x = table_x
-                draw.text((x + 15, y + (cell_height - 16) // 2), engine, font=body_font, fill=COLOR_THEME["text"])
-                x += col_widths[0]
-                draw.text((x + 15, y + (cell_height - 16) // 2), info["url"], font=body_font, fill=COLOR_THEME["url"])
-                x += col_widths[1]
-                mark = "✓" if info["anime"] else "✗"
-                mark_color = COLOR_THEME["success"] if info["anime"] else COLOR_THEME["fail"]
-                mark_width = draw.textlength(mark, font=header_font) if hasattr(draw, 'textlength') else header_font.getsize(mark)[0]
-                draw.text((x + (col_widths[2] - mark_width) // 2, y + (cell_height - 18) // 2), mark, font=header_font, fill=mark_color)
-                x += col_widths[2]
-                keyword = engine
-                for custom_keyword, engine_name in self.engine_keywords.items():
-                    if engine_name == engine:
-                        keyword = custom_keyword
-                        break
-                draw.text((x + 15, y + (cell_height - 16) // 2), keyword, font=body_font, fill=COLOR_THEME["hint"])
-                y += cell_height
-            draw.rectangle([table_x, table_y, table_x + sum(col_widths), table_bottom], outline=COLOR_THEME["border"], width=border_width)
-            for i in range(1, len(self.available_engines) + 1):
-                line_y = table_y + header_height + cell_height * i
-                if i < len(self.available_engines):
-                    draw.line([(table_x, line_y), (table_x + sum(col_widths), line_y)], fill=COLOR_THEME["border"], width=border_width)
-            draw.line([(table_x, table_y + header_height), (table_x + sum(col_widths), table_y + header_height)], fill=COLOR_THEME["border"], width=border_width)
-            col_x = table_x
-            for i in range(len(col_widths) - 1):
-                col_x += col_widths[i]
-                draw.line([(col_x, table_y), (col_x, table_bottom)], fill=COLOR_THEME["border"], width=border_width)
-            output = io.BytesIO()
-            img.save(output, format="JPEG", quality=85)
-            output.seek(0)
-            return output.getvalue()
-        
-        img_bytes = await asyncio.to_thread(create_engine_intro_image)
+        img_bytes = await asyncio.to_thread(
+            lambda: render_engine_intro(self.available_engines, self.engine_keywords)
+        )
         async for result in self._send_image(event, img_bytes):
                 yield result
 
@@ -564,24 +405,8 @@ class ImgRevSearcherPlugin(Star):
         async for result in self._send_image(event, img_bytes):
                 yield result
         if self.auto_send_text_results:
-            text_parts = split_text_by_length(result_text)
-            sender_name = "图片搜索bot"
-            sender_id = event.get_self_id()
-            try:
-                sender_id = int(sender_id)
-            except Exception:
-                pass
-            for i, part in enumerate(text_parts):
-                node = Node(
-                    name=sender_name,
-                    uin=sender_id,
-                    content=[Plain(f"[  搜索结果 {i + 1} / {len(text_parts)}  ]\n\n{part}")]
-                )
-                nodes = Nodes([node])
-                try:
-                    await event.send(event.chain_result([nodes]))
-                except Exception as e:
-                    yield event.plain_result(f"发送搜索结果失败: {str(e)}")
+            async for result in self._send_text_nodes(event, result_text):
+                yield result
         else:
             yield event.plain_result(f"需要文本格式的结果吗？回复\"是\"以获取，{self.text_confirm_timeout}秒内有效")
             state_key = self._state_key(event)
@@ -590,6 +415,39 @@ class ImgRevSearcherPlugin(Star):
                 "timestamp": time.time(),
                 "result_text": result_text
             }
+
+    async def _send_text_nodes(self, event: AstrMessageEvent, result_text: str):
+        """
+        将搜索结果分段发送为转发节点
+
+        参数:
+            event: 消息事件对象
+            result_text: 搜索结果文本
+
+        返回:
+            yield 各段发送失败的提示
+
+        异常:
+            无
+        """
+        text_parts = split_text_by_length(result_text)
+        sender_name = "图片搜索bot"
+        sender_id = event.get_self_id()
+        try:
+            sender_id = int(sender_id)
+        except Exception:
+            pass
+        for i, part in enumerate(text_parts):
+            node = Node(
+                name=sender_name,
+                uin=sender_id,
+                content=[Plain(f"[  搜索结果 {i + 1} / {len(text_parts)}  ]\n\n{part}")]
+            )
+            nodes = Nodes([node])
+            try:
+                await event.send(event.chain_result([nodes]))
+            except Exception as e:
+                yield event.plain_result(f"发送搜索结果失败: {str(e)}")
 
     @filter.llm_tool(name="multi_engine_image_search")
     async def multi_engine_image_search(self, event: AstrMessageEvent, engine: str = ""):
@@ -731,6 +589,26 @@ class ImgRevSearcherPlugin(Star):
         engine_name_lower = engine_name.lower()
         return self.engine_keywords.get(engine_name_lower, engine_name_lower)
 
+    def _resolve_engine(self, text: str) -> tuple[Optional[str], Optional[str]]:
+        """
+        解析引擎 ID 或别名，并判断引擎是否启用
+
+        参数:
+            text: 用户输入的引擎 ID 或别名
+
+        返回:
+            tuple: (引擎 ID 或 None, 错误类型 None、disabled 或 invalid)
+
+        异常:
+            无
+        """
+        engine = self._get_engine_by_name(text)
+        if engine in self.available_engines:
+            return engine, None
+        if engine in ALL_ENGINES:
+            return engine, "disabled"
+        return None, "invalid"
+
     def _clear_waiting_states_before_search(self, state_key: str):
         """
         在执行搜索前清除用户等待状态
@@ -805,24 +683,8 @@ class ImgRevSearcherPlugin(Star):
             event.stop_event()
             return
         elif message_text.strip().lower() == "是":
-            text_parts = split_text_by_length(state["result_text"])
-            sender_name = "图片搜索bot"
-            sender_id = event.get_self_id()
-            try:
-                sender_id = int(sender_id)
-            except Exception:
-                pass
-            for i, part in enumerate(text_parts):
-                node = Node(
-                    name=sender_name,
-                    uin=sender_id,
-                    content=[Plain(f"[  搜索结果 {i + 1} / {len(text_parts)}  ]\n\n{part}")]
-                )
-                nodes = Nodes([node])
-                try:
-                    await event.send(event.chain_result([nodes]))
-                except Exception as e:
-                    yield event.plain_result(f"发送搜索结果失败: {str(e)}")
+            async for result in self._send_text_nodes(event, state["result_text"]):
+                yield result
             del self.user_states[state_key]
             event.stop_event()
 
@@ -852,8 +714,8 @@ class ImgRevSearcherPlugin(Star):
             state["timestamp"] = time.time()
             event.stop_event()
             return
-        actual_engine = self._get_engine_by_name(message_text)
-        if actual_engine in self.available_engines:
+        actual_engine, error_type = self._resolve_engine(message_text)
+        if error_type is None:
             state["engine"] = actual_engine
             if state.get("preloaded_img"):
                 self._clear_waiting_states_before_search(state_key)
@@ -871,7 +733,7 @@ class ImgRevSearcherPlugin(Star):
                     f"请在{self.search_params_timeout}秒内发送一张图片，我会进行搜索"
                 )
         else:
-            if actual_engine in ALL_ENGINES and actual_engine not in self.available_engines:
+            if error_type == "disabled":
                 yield event.plain_result(
                     f"引擎 '{_format_engine_name(actual_engine)}' 已被禁用，"
                     f"请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
@@ -915,12 +777,12 @@ class ImgRevSearcherPlugin(Star):
         updated = False
         selected_now = False
         if message_text and not state.get('engine'):
-            actual_engine = self._get_engine_by_name(message_text)
-            if actual_engine in self.available_engines:
+            actual_engine, error_type = self._resolve_engine(message_text)
+            if error_type is None:
                 state["engine"] = actual_engine
                 selected_now = True
                 updated = True
-            elif actual_engine in ALL_ENGINES:
+            elif error_type == "disabled":
                 yield event.plain_result(
                     f"引擎 '{_format_engine_name(actual_engine)}' 已被禁用，"
                     f"请联系管理员在配置中启用或选择其他引擎（如{example_engine}）"
@@ -1035,10 +897,10 @@ class ImgRevSearcherPlugin(Star):
                 url_from_text = parts[1]
             else:
                 potential_engine = parts[1]
-                actual_engine = self._get_engine_by_name(potential_engine)
-                if actual_engine in self.available_engines:
+                actual_engine, error_type = self._resolve_engine(potential_engine)
+                if error_type is None:
                     engine = actual_engine
-                elif actual_engine in ALL_ENGINES:
+                elif error_type == "disabled":
                     error = {
                         'type': 'disabled_engine',
                         'engine_name': potential_engine,

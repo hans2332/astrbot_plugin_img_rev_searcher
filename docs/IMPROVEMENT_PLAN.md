@@ -178,31 +178,31 @@
 
 ## 阶段 4：代码整理
 
-- [ ] **4.1 抽取重复的文本结果发送逻辑**
+- [x] **4.1 抽取重复的文本结果发送逻辑**
   - `main.py` L476-L493 与 L657-L674 合并为：
     ```python
     async def _send_text_nodes(self, event, result_text: str): ...
     ```
     该方法内部 `await event.send(...)`，失败时 `await event.send(event.plain_result(...))`，不再使用 yield（两处调用点直接 await）。
 
-- [ ] **4.2 渲染代码拆分**
+- [x] **4.2 渲染代码拆分**
   - 把 `_send_engine_intro` 中的 `create_engine_intro_image`（约 100 行）移到新文件 `ImgRevSearcher/render.py` 的 `render_engine_intro(engines: list, engine_keywords: dict) -> bytes`。
   - `COLOR_THEME` 一并移入 render.py。
   - `rounded_rectangle` 改用 Pillow 自带的 `draw.rounded_rectangle`（Pillow ≥ 8.2），requirements 中 Pillow 下限已为 9.0，满足。
 
-- [ ] **4.3 合并引擎名解析**
+- [x] **4.3 合并引擎名解析**
   - 新增 `def _resolve_engine(self, text) -> tuple[str|None, str|None]`，返回 `(engine, error_type)`，`error_type ∈ {None, "disabled", "invalid"}`。
   - `_handle_waiting_engine`、`_handle_waiting_both`、`_parse_initial_command` 三处统一调用它，删除重复的 if/elif 判断。
 
-- [ ] **4.4 去掉多余的 `getsize` 兼容分支**
+- [x] **4.4 去掉多余的 `getsize` 兼容分支**
   - Pillow ≥ 9.0 都有 `draw.textlength`，删除 `if hasattr(draw, 'textlength') else ...getsize(...)`（Pillow 10 已移除 getsize，留着反而误导）。
 
-- [ ] **4.5 新增单元测试 `tests/test_utils.py`**
+- [x] **4.5 新增单元测试 `tests/test_utils.py`**
   - 将 `is_image_url`、`split_text_by_length` 移到 `utils_text.py`（不依赖 astrbot，便于测试），main.py 从中导入。
   - 用 pytest 覆盖：1.4 中的 URL 用例；`split_text_by_length` 的短文本、超长无分隔符、按 50 连字符切分三种情况；`_resolve_engine` 的别名/禁用/无效（可用简单 stub 对象测试）。
   - **验收**：`pytest -q` 全部通过。
 
-- [ ] **4.6 GitHub Actions**
+- [x] **4.6 GitHub Actions**
   - 新建 `.github/workflows/ci.yml`：Python 3.10/3.12 矩阵，步骤 `pip install ruff pytest httpx pillow pyquery aiohttp` → `ruff check . --select E9,F63,F7,F82` → `pytest -q`。
 
 ---
